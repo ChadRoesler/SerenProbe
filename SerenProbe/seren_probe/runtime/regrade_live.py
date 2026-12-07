@@ -63,7 +63,7 @@ _METRICS = ("ndcg", "docket_coverage", "docket_density", "recall",
 _NEWER_SCC_KNOBS = ("budget_tokens", "satellite_share", "satellite_share_from", "satellite_share_full",
                     "satellite_top", "satellites_per_core", "satellite_order", "citation_edges_enabled",
                     "citation_budget", "citation_top", "name_budget", "edge_rows", "name_share", "edge_order",
-                    "edge_witness", "witness_share", "name_near", "name_strong")
+                    "edge_witness", "witness_share", "name_near", "name_strong", "edge_said", "edge_words")
 
 # our CorpusRegrades knob name -> how it lands on SCC's /configure. Federation
 # knobs go top-level; loci_weight/loci_floor are PER-STORE overrides on the loci
