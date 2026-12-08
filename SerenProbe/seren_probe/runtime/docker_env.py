@@ -1019,8 +1019,18 @@ def host_url_map(topology) -> dict[str, str]:
 
 
 def topology_work_dir(project_name: str) -> Path:
-    """Stable per-project scratch dir (must persist between up and down)."""
-    return Path(tempfile.gettempdir()) / f"serenprobe-{project_name}"
+    """Where a pod's compose file and its nodes' config files are written: under
+    this Probe's own state dir, beside its runs and datasets.
+
+    It has to outlive more than an up and a down. The containers bind-mount
+    those config files, so the folder must be there for as long as the
+    containers are, a reboot included. Until 7 Dec 2026 it was the system temp
+    dir, which a reboot empties: the pod's containers kept their seeded data
+    and had nothing to mount, and a plain `docker start` then made root-owned
+    folders where the files had been, which locked Probe out of writing them
+    again. A pod started before the change keeps the folder it was started in
+    (the saved state names it), so an upgrade strands nothing."""
+    return state_dir() / "pods" / project_name
 
 
 def write_compose(emitted, work_dir: Path) -> Path:

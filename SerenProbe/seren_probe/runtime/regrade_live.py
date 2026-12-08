@@ -192,6 +192,48 @@ def full_config_body(combo: dict, store_kinds: dict[str, str], baseline: dict) -
     return body
 
 
+# Settable, but GET /stores does not say what they are: their baseline is what the corpus was deployed with.
+_UNREAD_BUT_SET = ("edges_enabled", "edge_budget")
+
+
+def newer_baseline(info: dict, deployed: dict) -> dict:
+    """The baseline's share of every knob the Corpus Callosum has gained since
+    October 2026, as /configure takes them: what GET /stores says each is now.
+
+    The baseline used to hold k, n_results, the hop knobs, each store's weight
+    and floor and the three merge knobs, and nothing else. So a set that swept
+    one of the newer knobs (the page, the room for satellites, citations, name
+    edges, how edges are chosen) left the Callosum on the LAST value it tried:
+    the next set measured every row there, and so did whoever asked that
+    Callosum afterwards. It is the leak full_config_body describes, for every
+    knob that was not in the list (found 7 Dec 2026). A sweep is only a sweep
+    if every combo starts from the same place, and that place has to name
+    everything a combo can move.
+
+    budget_tokens: a Callosum with no page reports null, and /configure reads
+    null as "not sent". It clears the page on 0. So no page goes into the
+    baseline as 0, or a set that swept the page could never be undone.
+
+    A knob the Callosum does not report (an older one) is left out: it cannot
+    be swept there either (knob_caps refuses). The two that can be set but not
+    read come from the corpus's deployed Config when it names them."""
+    out: dict = {}
+    for knob in (*_NEWER_SCC_KNOBS, "satellite_edges_enabled", "satellite_budget"):
+        if knob not in info:
+            continue
+        val = info[knob]
+        if knob == "budget_tokens":
+            val = val or 0
+        if val is not None:
+            out[_FED_KNOB[knob]] = val
+    for knob in _UNREAD_BUT_SET:
+        if knob in info and info[knob] is not None:
+            out[_FED_KNOB[knob]] = info[knob]
+        elif knob in deployed:
+            out[_FED_KNOB[knob]] = deployed[knob]
+    return out
+
+
 def push_config(url: str, config: dict, store_kinds: dict[str, str], stores=None) -> None:
     """Push a corpus's resolved Config to a RUNNING SCC via /configure, resolving
     per-store knobs BY KIND exactly as the emitter and the sweep do (loci_* -> every
@@ -414,6 +456,8 @@ def _regrade_one_corpus(corpus, scc_url: str, corpus_qs: list, regrades: list,
         if _knob in deployed:
             baseline_cfg[_FED_KNOB[_knob]] = deployed[_knob]
             _hidden_params[_knob] = deployed[_knob]
+    # And every newer knob the Callosum reports, so a set that sweeps one is reset and restored like the rest.
+    baseline_cfg.update(newer_baseline(info, deployed))
     try:
         # Force the baseline before measuring it, so `current` is the config we
         # SAY it is rather than whatever the container drifted to.
