@@ -69,7 +69,7 @@ NEWER = {"budget_tokens": 1000, "satellite_share": 0.25, "satellite_share_from":
          "citation_edges_enabled": True, "citation_budget": 3, "citation_top": 5,
          "name_budget": 2, "edge_rows": "subject", "name_share": 0.5, "edge_order": "rarity",
          "edge_witness": True, "witness_share": 0.5, "name_near": 1.0, "name_strong": 2.0,
-         "edge_said": True, "edge_words": 0.25}
+         "edge_said": True, "edge_words": 0.25, "edge_words_other": True}
 
 
 def _two_corpora(config):

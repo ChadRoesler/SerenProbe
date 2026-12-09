@@ -78,7 +78,7 @@ REGRADE_KNOBS: dict[str, type] = {
     "name_near": float, "name_strong": float,
     # The question's names: topic and name edges follow only a tag or a name the question
     # itself says, and ride only if the row holds this share of the question's words.
-    "edge_said": bool, "edge_words": float,
+    "edge_said": bool, "edge_words": float, "edge_words_other": bool,
 }
 
 # Knobs that need a CAPABILITY the SCC may not have. Sweeping one against an SCC
@@ -104,7 +104,8 @@ KNOBS_NEEDING_CAPABILITY: dict[str, str] = {
        for knob in ("budget_tokens", "satellite_share", "satellite_share_from", "satellite_share_full",
                     "satellite_top", "satellites_per_core", "satellite_order", "citation_edges_enabled",
                     "citation_budget", "citation_top", "name_budget", "edge_rows", "name_share", "edge_order",
-                    "edge_witness", "witness_share", "name_near", "name_strong", "edge_said", "edge_words")},
+                    "edge_witness", "witness_share", "name_near", "name_strong", "edge_said", "edge_words",
+                    "edge_words_other")},
 }
 
 
@@ -548,7 +549,7 @@ FED_FIELD: dict[str, str] = {
                                "satellite_top", "satellites_per_core", "satellite_order", "citation_edges_enabled",
                                "citation_budget", "citation_top", "name_budget", "edge_rows", "name_share",
                                "edge_order", "edge_witness", "witness_share", "name_near", "name_strong",
-                               "edge_said", "edge_words")},
+                               "edge_said", "edge_words", "edge_words_other")},
 }
 # Knobs that are PER-STORE overrides on a member rather than federation-level.
 STORE_FIELD: dict[str, str] = {"loci_weight": "weight", "loci_floor": "floor",

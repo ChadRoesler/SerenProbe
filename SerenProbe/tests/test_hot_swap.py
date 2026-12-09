@@ -171,6 +171,15 @@ def test_a_knob_the_new_config_dropped_is_said_because_it_cannot_be_unset(client
         "the same config again drops nothing"
 
 
+def test_a_page_the_new_config_dropped_is_cleared_by_the_swap(client, tmp_path, monkeypatch):
+    first = _pack(tmp_path, "first", config="        Config: {budget_tokens: 3000, satellite_order: match}\n")
+    second = _pack(tmp_path, "second", config="        Config: {satellite_order: match}\n")
+    posted = _pod_up_on(client.app, first, tmp_path, monkeypatch)
+    hot = client.post(f"/bundles/{second}/activate", json={}).json()["hot_swap"]
+    assert "NOT UN-SET" not in hot, hot
+    assert posted[-1][2]["budget_tokens"] == 0, "0 is what clears a page: the one knob a swap can un-set"
+
+
 def test_a_config_with_other_stores_is_not_swapped_in(client, tmp_path, monkeypatch):
     first = _pack(tmp_path, "first")
     other = _pack(tmp_path, "other", questions=TWO_QUESTIONS, loci_port=7522)

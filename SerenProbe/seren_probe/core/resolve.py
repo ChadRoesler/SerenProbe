@@ -169,7 +169,17 @@ def resolve_plan(topology: CompiledTopology, *,
     # The UNION. lint_plan needs every question that will be asked anywhere, and live_eval
     # scans it for quiet_in targets -- a quiet target is named by STORE, so a question can
     # reach a store whose own set never mentions it.
-    questions = _dedupe(default_qs + [q for qs in questions_by_store.values() for q in qs])
+    #
+    # ONE PER TARGET, not one per text (8 Dec 2026). This union was de-duplicated by
+    # query text alone, first occurrence winning. A question file that asks the same
+    # thing of a store and of a corpus (the plainest way to compare the two) lists the
+    # store's copy first, so the corpus's copy was dropped from the union. The eval
+    # never noticed: it scores each store on questions_by_store. The sweep did: it
+    # filters this union for asks == "corpus", and on a real house it was handed 95 of
+    # 198 corpus questions, only the ones no store was also asked, and reported them as
+    # the whole. Seen as a sweep baseline that matched the eval's real-asks row to
+    # three places and not its all-questions row.
+    questions = _dedupe(default_qs + [q for qs in questions_by_store.values() for q in qs], per_target=True)
 
     return ResolvedPlan(seed_by_store=seed_by_store, questions=questions,
                         questions_by_store=questions_by_store, warnings=warnings)
@@ -209,15 +219,21 @@ def _qualify_expect_keys(q, store_name: str):
         return q
 
 
-def _dedupe(qs: list) -> list:
+def _dedupe(qs: list, per_target: bool = False) -> list:
     """Same query text twice = asked twice = double-weighted in the aggregate. Drop it.
-    First occurrence wins, so declaration order stays the order."""
+    First occurrence wins, so declaration order stays the order.
+
+    per_target: the same text asked of two different targets (asks: loci and asks:
+    corpus) is two questions, each scored in its own column and double-weighting
+    nothing. Within ONE store's own set (the default) text alone is the key: a
+    question a corpus inherits from a member and also lists itself is asked of it once."""
     out, seen = [], set()
     for q in qs:
-        key = (q.query or "").strip().lower()
-        if key and key in seen:
+        text = (q.query or "").strip().lower()
+        key = (getattr(q, "asks", "") or "", text) if per_target else text
+        if text and key in seen:
             continue
-        if key:
+        if text:
             seen.add(key)
         out.append(q)
     return out

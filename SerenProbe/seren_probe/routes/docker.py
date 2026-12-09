@@ -571,6 +571,7 @@ async def activate_probe_config(request: Request, text: str, *, source: dict | N
             # signature and then not swapping them was the worst of both.
             _own = 0
             _unset: list[str] = []          # knobs a corpus's new Config no longer names
+            _page_off: set[str] = set()     # corpora whose new Config names no page any more
             _new_c = {c.name: c for c in topo.corpus}
             for _rc in running.corpus:
                 _src = _new_c.get(_rc.name)
@@ -589,6 +590,12 @@ async def activate_probe_config(request: Request, text: str, *, source: dict | N
                 # the value the container was last given. A swap cannot un-set it (only
                 # the container knows its own default), so it is said.
                 _gone = sorted(_was - set(_rc.config))
+                if "budget_tokens" in _gone:
+                    # The one exception (8 Dec 2026): "no page" is a value the Callosum can
+                    # be told, since it clears its page on 0. So a page the new Config
+                    # dropped is cleared by the swap, not left on and reported.
+                    _gone.remove("budget_tokens")
+                    _page_off.add(_rc.name)
                 if _gone:
                     _unset.append(f"{_rc.name}: {', '.join(_gone)}")
                 # Each member's own Weight / Floor / HabitFloor as well: a value set on
@@ -638,7 +645,9 @@ async def activate_probe_config(request: Request, text: str, *, source: dict | N
             from ..runtime.regrade_live import push_config
             allow_targets(_urls.values())
             for _rc in running.corpus:
-                _knobs = getattr(_rc, "config", None) or {}
+                _knobs = dict(getattr(_rc, "config", None) or {})
+                if _rc.name in _page_off:
+                    _knobs["budget_tokens"] = 0
                 if not _knobs and not _rc.stores:
                     continue
                 _url = _urls.get(_rc.name)
