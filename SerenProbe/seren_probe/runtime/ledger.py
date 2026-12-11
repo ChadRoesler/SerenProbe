@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 import time
 import uuid
 from datetime import datetime, timezone
@@ -50,6 +51,24 @@ def _iso(ts: float) -> str:
 def _stamp(ts: float) -> str:
     # Microseconds, so two runs in one second still sort by time and not by id.
     return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
+
+
+_last_finished = 0.0
+_finished_lock = threading.Lock()
+
+
+def _finished_now() -> float:
+    """The clock, never the same twice in this process. A file's name is its
+    stamp and then its id, and the list is the names sorted. The stamp is to the
+    microsecond, but the clock under it is not: on Windows time.time() steps
+    about every 15 ms, so two runs recorded inside one step were given one
+    stamp and listed in the order of their random ids, the older one first one
+    time in two (found 9 Dec 2026, as a test that failed one run in three). A
+    run recorded after another is stamped after it."""
+    global _last_finished
+    with _finished_lock:
+        _last_finished = max(time.time(), _last_finished + 2e-6)
+        return _last_finished
 
 
 def _numbers(d: Any) -> dict[str, float]:
@@ -131,7 +150,7 @@ def record_run(kind: str, results: dict, *, project_name: str = "", fingerprint:
         from .. import __version__ as probe_version
     except Exception:                                      # noqa: BLE001
         probe_version = "0.0.0+unknown"
-    finished = time.time()
+    finished = _finished_now()
     started = float(started_at) if started_at else finished
     rec: dict[str, Any] = {
         "id": uuid.uuid4().hex[:8], "kind": kind,

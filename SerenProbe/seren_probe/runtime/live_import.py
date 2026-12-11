@@ -143,20 +143,49 @@ def _replay(facts) -> list[tuple[str, dict, dict | None]]:
 
     One clock orders all of it, not one key at a time: a key forgotten before
     another key's value moved into it has to be free when the move lands, or the
-    move is refused (and a later set at that key would supersede the moved value)."""
+    move is refused (and a later set at that key would supersede the moved value).
+
+    The clock ties, and the chain does not (9 Dec 2026). Two values of one key set
+    inside one tick of the clock (about 15 ms on Windows) share a created_at, and the
+    tie was broken by where each row sat in the list the store handed over, which is
+    not the order they were written. One time in three the later value was replayed
+    first, and the copy held the OLDER value as the live one. Each row names the row
+    that replaced it, so on a tie a row follows everything it superseded.
+
+    The same tick hid a second one. "A forget goes first on a tie" is right between
+    a forget and ANOTHER row arriving at the key it frees. It was also applied to a
+    row set and forgotten inside one tick, whose forget then ran before its own set:
+    it retired nothing, and the key was live in the copy. A row forgotten in the tick
+    it was set in is forgotten straight after its own set.
+
+    What a clock cannot say stays unsaid: a key set, forgotten and set afresh all
+    inside one tick leaves two rows with nothing to order them but the listing."""
     rows = [f for f in facts if f.get("key")]
     by_id = {r["id"]: r for r in rows if r.get("id")}
     before = {r["superseded_by"]: r for r in rows if r.get("superseded_by") in by_id}
+
+    def behind(r) -> int:
+        """How many values stood before this one, back along what it superseded."""
+        n, seen, cur = 0, set(), before.get(r.get("id"))
+        while cur is not None and cur.get("id") not in seen:
+            seen.add(cur.get("id"))
+            n, cur = n + 1, before.get(cur.get("id"))
+        return n
+
     events = []
     for i, r in enumerate(rows):
         prev = before.get(r.get("id"))
         kind = "set" if prev is None or _addr(prev) == _addr(r) else "move"
-        events.append((_created(r), 1, i, kind, r, prev))
+        events.append((_created(r), 1, behind(r), i, 0, kind, r, prev))
         if r.get("superseded_at") is not None and r.get("superseded_by") not in by_id:
-            # A forget frees its key, so on a tie it goes first.
-            events.append((r["superseded_at"], 0, i, "forget", r, None))
-    events.sort(key=lambda e: e[:3])
-    return [e[3:] for e in events]
+            if r["superseded_at"] > _created(r):
+                # A forget frees its key, so on a tie with another row's arrival it goes first.
+                events.append((r["superseded_at"], 0, 0, i, 0, "forget", r, None))
+            else:
+                # set and forgotten inside one tick: straight after its own set
+                events.append((_created(r), 1, behind(r), i, 1, "forget", r, None))
+    events.sort(key=lambda e: e[:5])
+    return [e[5:] for e in events]
 
 
 def import_loci_report(live_url, target_url, *, post=_post, get=_get, delete=_delete) -> dict:

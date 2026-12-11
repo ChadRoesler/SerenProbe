@@ -238,6 +238,35 @@ A `Stores` entry takes one more value, `HabitFloor:`, which has no shorthand and
 
 Two things to know before you read a column that uses it. The habit is learned from about twenty questions, so on a fresh pod most of the first eval is asked before any row can be set aside: **score the pod a second time** and read that run. And the habit is learned from *these* questions, which is not the habit the same stores would have under a person's real asking.
 
+**A habit copied from a Callosum you already run.** When the stores are a copy of a house (`LiveStoreUrl`), give the
+corpus that fans them a `LiveHabitUrl`: the base URL of that house's own Corpus Callosum. Before the run asks anything,
+Probe reads what that Callosum has learned (one `GET /learned`, the only thing ever sent to it) and hands it to the
+pod's: each store's habit under the pod's member of the same kind, and the names tally with it. `LiveHabitKey` is the
+NAME of a key on the Keys tab, as on a store. Both Callosums must be 5.12.0 or later.
+
+```yaml
+    CorpusConfigs:
+      - Name: mine-house
+        LiveHabitUrl: "http://192.0.2.10:7423"
+        LiveHabitKey: my-callosum
+        Stores: [{ Store: mine-loci, HabitFloor: 1.0 }, { Store: mine-mem }]
+```
+
+Such a corpus is deployed with `learns: false`, so the habit it was handed is the habit every run stands on and one
+config asked twice answers the same. (`learns` is a `Config` knob of its own; `learns: true` beside a `LiveHabitUrl`
+is allowed and warned about, since the run's questions then wear the copy away.) The copy is made **once a pod**: the
+first run that finds no record of one from that address makes it, the record is kept with the pod, and later runs
+stand on the same habit however far the house's has moved since. `POST /eval/run {"rebake": true}` makes it again.
+The line is not part of the pod's structure, so adding it to the config of a running pod is a hot swap. A key Probe
+does not hold, a key the Callosum refuses, or a Callosum too old to hand a habit on stops the run before anything is
+seeded.
+
+Every run's results carry `habit`: for each corpus, whether its Callosum was learning, how many questions each
+member's habit is built on (`asked`; `warm` from twenty), and for a copied one where it came from and when. A regrade
+sweep turns learning off for its own length and puts it back after (`habit_held` on each corpus's result), because a
+Callosum that learns from every combo's questions hands each combo a different habit, and `/configure` cannot put a
+habit back. For the same reason `learns` is refused in a `CorpusRegrades` set.
+
 **Changing a config under a running pod.** Activating a config whose stores, ports, flags, wiring and pins match the pod's is a hot swap: no restart, no reseed. The pod takes the new config's questions, seeds and regrade sets, read from the bundle the *new* config came out of; each corpus's `Config` and each member's `Weight` / `Floor` / `HabitFloor` are pushed to its container; and the pod's saved state takes the new config, so a restarted Probe that adopts the pod comes back to it. One thing a swap cannot do is un-set a knob: `/configure` is cumulative, so a knob the new `Config` no longer names keeps the last value the container was given, and the swap's answer says which. Name the value you want (`name_budget: 0`), or stop and start the pod for the container's own default.
 
 ---

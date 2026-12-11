@@ -176,6 +176,9 @@ async def docker_adopt(request: Request):
         "seeded": bool(st.get("seeded")), "adopted": True,
         "bundle": st.get("bundle"), "config_name": st.get("config_name"), "base_dir": st.get("base_dir"),
         "config_edited": bool(st.get("config_edited")),
+        # the habits already copied into this pod's Callosums (runtime.live_habit): carried,
+        # or the first run after an adopt would copy them again from a live one that has moved
+        "habit": st.get("habit") if isinstance(st.get("habit"), dict) else {},
     }
     request.app.state.compiled_topology = topology
     request.app.state.probe_config_text = pc_text
@@ -579,6 +582,10 @@ async def activate_probe_config(request: Request, text: str, *, source: dict | N
                     continue
                 _rc.regrades = _src.regrades
                 _rc.questions_ref = _src.questions_ref
+                # the live habit it names: not structural, so it rides the swap, and the
+                # next run makes the copy if the pod holds none from that address
+                _rc.live_habit_url = getattr(_src, "live_habit_url", None)
+                _rc.live_habit_key = getattr(_src, "live_habit_key", None)
                 # Config too. Adding the field without adding it HERE made `Config:`
                 # a silent no-op on a running pod: the banner said "hot-swapped" and
                 # the corpus kept booting knobs. Caught by a regrade whose `current`

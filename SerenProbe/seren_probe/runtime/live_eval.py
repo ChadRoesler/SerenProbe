@@ -90,6 +90,22 @@ _DRAFT_TIMEOUT = float(os.environ.get("SEREN_PROBE_DRAFT_TIMEOUT", "300"))
 # out" (29 Nov 2026), so both ceilings are settable, and a timeout now says which call.
 _WRITE_TIMEOUT = float(os.environ.get("SEREN_PROBE_WRITE_TIMEOUT", "30"))
 _READ_TIMEOUT = float(os.environ.get("SEREN_PROBE_READ_TIMEOUT", "30"))
+# THE FIRST WRITE TO A STORE is not like the ones after it: it is the write that makes
+# the store load its embedder, and on a CPU-only box with several stores waking at once
+# that alone ran past 30 s. A pod's Loci missed the ceiling on its first fact (4 Dec
+# 2026), the seed died there, and what was left was a half-seeded pod Probe then refused
+# to score. A timed-out write cannot be sent again (seeding is additive: the store may
+# have taken it), so the only safe place for the patience is BEFORE the answer: a store
+# that has not yet answered a write in this run is given this much for one.
+_COLD_WRITE_TIMEOUT = float(os.environ.get("SEREN_PROBE_COLD_WRITE_TIMEOUT", "240"))
+_answered_a_write: set[str] = set()
+_answered_lock = threading.Lock()
+
+
+def forget_warm_stores() -> None:
+    """A seeding run starts on stores that may be new: none has answered a write yet."""
+    with _answered_lock:
+        _answered_a_write.clear()
 
 
 def _timed(verb: str, url: str, path: str, timeout: float, setting: str, call):
@@ -122,9 +138,15 @@ def post(url: str, path: str, body: dict) -> dict:
         timeout, setting = _DRAFT_TIMEOUT, "SEREN_PROBE_DRAFT_TIMEOUT"
     else:
         timeout, setting = _WRITE_TIMEOUT, "SEREN_PROBE_WRITE_TIMEOUT"
+    is_write = setting != "SEREN_PROBE_SEARCH_TIMEOUT"
+    if is_write and url not in _answered_a_write and _COLD_WRITE_TIMEOUT > timeout:
+        timeout, setting = _COLD_WRITE_TIMEOUT, "SEREN_PROBE_COLD_WRITE_TIMEOUT"
     resp = _timed("POST", url, path, timeout, setting,
                   lambda: httpx.post(f"{url}{path}", json=body, timeout=timeout))
     resp.raise_for_status()
+    if is_write:
+        with _answered_lock:
+            _answered_a_write.add(url)
     return resp.json() if resp.content else {}
 
 
@@ -391,6 +413,8 @@ def run_topology_evaluation(topology, url_of, questions, *, seed_by_store=None,
     # not in this set. An empty topology therefore writes to NOTHING, which is the
     # correct default for a tool whose job is to generate fake data.
     allow_targets(url_of.values())
+    if seed:
+        forget_warm_stores()        # a seeding run may be the first thing these stores are ever asked to write
 
     if seed and seed_result is None and seed_by_store is not None:
         # max_parallel_stores is forwarded, not left to seed_from_plan's own default.

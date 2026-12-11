@@ -709,6 +709,24 @@ async def run_regrade(request: Request):
         merged: dict[str, dict] = {}
         engines: list[str] = []
 
+        # THE HABIT EACH CORPUS STANDS ON, settled before the live engine asks a
+        # Callosum anything, exactly as an evaluation does it (runtime.live_habit):
+        # a corpus that names a live habit this pod has not been handed yet is handed
+        # it now, and the sweep's record says what every corpus stood on. A config
+        # hot-swapped to name one, then swept with no evaluation in between, would
+        # otherwise sweep a habit the config does not describe.
+        habit_report: dict = {}
+        if run_live:
+            from ..runtime import keys as _keys
+            from ..runtime import live_habit
+            _app_cfg = getattr(request.app.state, "config", None)
+            try:
+                habit_report = await run_in_threadpool(
+                    lambda: live_habit.settle_and_keep(ts, topo, key_of=lambda name: _keys.resolve(name, _app_cfg),
+                                                       rebake=bool(body.get("rebake"))))
+            except live_habit.LiveHabitRefused as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
+
         # SAVED CAPTURES, staleness-gated HERE. A capture older than the pod's
         # seeded_at describes data that no longer exists; a question-hash mismatch
         # cannot answer the current queries. Either way it is EXCLUDED -- the engine
@@ -749,7 +767,7 @@ async def run_regrade(request: Request):
                 for row in c.get("sets", []):
                     row["engine"] = engine
                 slot = merged.setdefault(name, {"corpus": name, "sets": []})
-                for key in ("flavor", "error"):
+                for key in ("flavor", "error", "habit_held"):      # habit_held: the live sweep turned learning off for its length
                     if key in c and key not in slot:
                         slot[key] = c[key]
                 slot.setdefault(f"baseline_{engine}", c.get("baseline"))
@@ -794,6 +812,8 @@ async def run_regrade(request: Request):
         }
         if one_corpus:
             results["corpus"] = one_corpus
+        if habit_report:
+            results["habit"] = habit_report
         if stale_notes:
             results["stale_captures"] = stale_notes
         if not scc_ok:

@@ -64,7 +64,7 @@ _NEWER_SCC_KNOBS = ("budget_tokens", "satellite_share", "satellite_share_from", 
                     "satellite_top", "satellites_per_core", "satellite_order", "citation_edges_enabled",
                     "citation_budget", "citation_top", "name_budget", "edge_rows", "name_share", "edge_order",
                     "edge_witness", "witness_share", "name_near", "name_strong", "edge_said", "edge_words",
-                    "edge_words_other")
+                    "edge_words_other", "learns")
 
 # our CorpusRegrades knob name -> how it lands on SCC's /configure. Federation
 # knobs go top-level; loci_weight/loci_floor are PER-STORE overrides on the loci
@@ -459,6 +459,18 @@ def _regrade_one_corpus(corpus, scc_url: str, corpus_qs: list, regrades: list,
             _hidden_params[_knob] = deployed[_knob]
     # And every newer knob the Callosum reports, so a set that sweeps one is reset and restored like the rest.
     baseline_cfg.update(newer_baseline(info, deployed))
+    # THE HABIT IS HELD STILL WHILE IT SWEEPS (9 Dec 2026). A Callosum that learns takes
+    # every question of every combo into its habit, so each combo was asked with a
+    # habit the combos before it had moved: state leaking between sets, by a door
+    # /configure cannot close behind it. The tell was the usual one. A combo equal to
+    # the baseline sat 0.005 under it; with learning off its delta is exactly 0. So
+    # learning is turned off for the length of the sweep, and what the Callosum was
+    # deployed with is put back at the end. The habit it stands on is the one it
+    # arrived with: copied from a house (LiveHabitUrl), or learned from an eval.
+    restore_cfg = dict(baseline_cfg)
+    habit_held = info.get("learns") is True
+    if habit_held:
+        baseline_cfg["learns"] = False
     try:
         # Force the baseline before measuring it, so `current` is the config we
         # SAY it is rather than whatever the container drifted to.
@@ -531,10 +543,12 @@ def _regrade_one_corpus(corpus, scc_url: str, corpus_qs: list, regrades: list,
                     on_partial(list(set_rows))
     finally:
         try:
-            _post(scc_url, "/configure", baseline_cfg)
+            _post(scc_url, "/configure", restore_cfg)
         except Exception:
             pass
-    return {"corpus": corpus.name, "flavor": flavor, "baseline": "current", "sets": set_rows}
+    return {"corpus": corpus.name, "flavor": flavor, "baseline": "current", "sets": set_rows,
+            # whether this sweep turned learning off for its length (and back on after)
+            "habit_held": habit_held}
 
 
 def run_live_regrade(topology, url_of: dict, questions, *, k: int = 10,

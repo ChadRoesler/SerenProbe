@@ -626,3 +626,43 @@ def test_an_episode_on_a_core_that_never_lands_is_said_at_the_end_not_mid_seed()
     assert "nowhere" in str(said.value) and "never landed" in str(said.value)
     assert any(op.get("content") == "another" for c in r.calls if c[2] == "/drafts" for op in c[3]["operations"]), \
         "everything that could land did, before it was said"
+
+
+def test_values_set_inside_one_clock_tick_are_replayed_in_the_order_they_superseded():
+    """Two values of one key can share a created_at (the clock steps about 15 ms on
+    Windows). The order the store lists them in is not the order they were written,
+    so the tie is broken by the chain: a row follows what it superseded. Until
+    9 Dec 2026 the listing broke it, and the copy could hold the older value live."""
+    from seren_probe.runtime.live_import import _replay
+    tick = 1765000000.0
+    rows = [   # listed newest first, as a store may; all three inside one tick
+        {"id": "c", "key": "host", "value": "db-03", "created_at": tick, "superseded_at": None, "superseded_by": None},
+        {"id": "b", "key": "host", "value": "db-02", "created_at": tick, "superseded_at": tick, "superseded_by": "c"},
+        {"id": "a", "key": "host", "value": "db-01", "created_at": tick, "superseded_at": tick, "superseded_by": "b"},
+        {"id": "x", "key": "port", "value": "5432", "created_at": tick, "superseded_at": None, "superseded_by": None},
+    ]
+    for listing in (rows, rows[::-1], [rows[1], rows[3], rows[2], rows[0]]):
+        writes = [(kind, r["value"], (prev or {}).get("value")) for kind, r, prev in _replay(listing)]
+        hosts = [w for w in writes if w[1].startswith("db-")]
+        assert hosts == [("set", "db-01", None), ("set", "db-02", "db-01"), ("set", "db-03", "db-02")], hosts
+        assert ("set", "5432", None) in writes
+
+
+def test_a_key_set_and_forgotten_inside_one_clock_tick_is_set_before_it_is_forgotten():
+    """A forget goes first on a tie so that it frees its key before another row
+    arrives there. A row forgotten in the tick it was set in is not that case:
+    forgotten first, the forget retired nothing and the key was live in the copy."""
+    from seren_probe.runtime.live_import import _replay
+    tick = 1765000000.0
+    brief = {"id": "o", "key": "old", "value": "gone", "created_at": tick, "superseded_at": tick, "superseded_by": None}
+    other = {"id": "x", "key": "port", "value": "5432", "created_at": tick, "superseded_at": None, "superseded_by": None}
+    for listing in ([brief, other], [other, brief]):
+        kinds = [(kind, r["key"]) for kind, r, _ in _replay(listing)]
+        assert kinds.index(("set", "old")) + 1 == kinds.index(("forget", "old")), kinds
+
+    # and the rule it was mistaken for still holds: a key freed in the tick another value moves into it
+    freed = {"id": "f", "key": "host", "value": "stale", "created_at": tick - 60, "superseded_at": tick, "superseded_by": None}
+    left = {"id": "m1", "key": "addr", "value": "10.0.0.5", "created_at": tick - 30, "superseded_at": tick, "superseded_by": "m2"}
+    came = {"id": "m2", "key": "host", "value": "10.0.0.5", "created_at": tick, "superseded_at": None, "superseded_by": None}
+    kinds = [(kind, r["key"]) for kind, r, _ in _replay([came, left, freed])]
+    assert kinds.index(("forget", "host")) < kinds.index(("move", "host")), kinds

@@ -53,8 +53,10 @@ def _pretend_topology_is_up(app, monkeypatch, *, seeded=True):
         "url_of": {n.name: f"http://127.0.0.1:{n.port}" for n in topo.loci + topo.memory}
                   | {c.name: f"http://127.0.0.1:{c.port}" for c in topo.corpus},
     }
-    from seren_probe.runtime import docker_env, live_eval
+    from seren_probe.runtime import docker_env, live_eval, live_habit
     from seren_probe.core import resolve as _resolve
+    # the door settles each corpus's habit before it seeds, which reads the pod's Callosum
+    monkeypatch.setattr(live_habit, "settle_habits", lambda *a, **k: {})
     monkeypatch.setattr(docker_env, "save_topology_state", lambda state: None)
     monkeypatch.setattr(docker_env, "load_topology_state", lambda: {})
     monkeypatch.setattr(docker_env, "save_eval_results", lambda *a, **k: None)

@@ -79,6 +79,11 @@ REGRADE_KNOBS: dict[str, type] = {
     # The question's names: topic and name edges follow only a tag or a name the question
     # itself says, and ride only if the row holds this share of the question's words.
     "edge_said": bool, "edge_words": float, "edge_words_other": bool,
+    # Whether the Callosum goes on learning its stores' habits and its names tally from
+    # the questions it is asked. Off, what it has learned stays as it is: one config
+    # asked twice answers the same. A corpus's own value (Config) and never a sweep's;
+    # see _parse_regrades.
+    "learns": bool,
 }
 
 # Knobs that need a CAPABILITY the SCC may not have. Sweeping one against an SCC
@@ -105,7 +110,7 @@ KNOBS_NEEDING_CAPABILITY: dict[str, str] = {
                     "satellite_top", "satellites_per_core", "satellite_order", "citation_edges_enabled",
                     "citation_budget", "citation_top", "name_budget", "edge_rows", "name_share", "edge_order",
                     "edge_witness", "witness_share", "name_near", "name_strong", "edge_said", "edge_words",
-                    "edge_words_other")},
+                    "edge_words_other", "learns")},
 }
 
 
@@ -236,6 +241,14 @@ class ResolvedCorpus:
     regrades: list | None = None
     version: str = ""                           # this corpus's own callosum pin; wins over Versions: corpus
     keys: dict = field(default_factory=dict)    # ENV_VAR -> key name, as on a ResolvedNode
+    # LiveHabitUrl: a LIVE Corpus Callosum whose habit this corpus is handed before it
+    # is asked anything (runtime.live_habit). A pod's stores can be a copy of a house
+    # and its Callosum was still new, so a run judged the house by a habit learned from
+    # the test's own questions. Read-only on the live side: one GET /learned. Not part
+    # of the structure: the copy is made into a running pod, once, and a config that
+    # adds the line hot-swaps.
+    live_habit_url: str | None = None
+    live_habit_key: str | None = None           # the NAME of a key Probe holds, the bearer on that one read
 
 
 @dataclass
@@ -295,6 +308,8 @@ class _Pending:
     negative_test: bool = False
     live_url: str | None = None
     live_key: str | None = None
+    live_habit_url: str | None = None   # corpus only
+    live_habit_key: str | None = None   # corpus only
     questions_ref: str | list | None = None
     node_config: dict | None = None   # Loci/Memory per-node Config (partial service yaml)
     version: str = ""                 # the node's own Version: pin, normalised
@@ -394,6 +409,8 @@ def _parse_section(pc: dict, section: str, count_key: str, cfg_key: str,
         negative_test = False
         live_url: str | None = None
         live_key: str | None = None
+        live_habit_url: str | None = None
+        live_habit_key: str | None = None
         node_config: dict | None = None   # Loci/Memory per-node Config (partial service yaml)
         # Questions are PER-NODE now: a node declares the set it is expected to ANSWER.
         # Allowed on a corpus too, and that is the interesting one -- a corpus's own
@@ -406,7 +423,32 @@ def _parse_section(pc: dict, section: str, count_key: str, cfg_key: str,
                 if stray in entry:
                     warnings.append(f"{section}: node {name!r} has {stray!r}, which does nothing on a "
                                     f"corpus - corpora fan already-seeded stores. Remove it.")
+            # LiveHabitUrl / LiveHabitKey: the corpus's own pair, shaped like a store's
+            # LiveStoreUrl / LiveStoreKey. The key is a NAME, for the same reason: a
+            # config travels in a bundle.
+            habit_raw = entry.get("LiveHabitUrl")
+            if habit_raw is not None:
+                if not isinstance(habit_raw, str) or not habit_raw.strip():
+                    errors.append(f"{section}: node {name!r} LiveHabitUrl must be a non-empty string "
+                                  f"(a live Corpus Callosum's base URL, e.g. http://192.0.2.101:7423).")
+                else:
+                    live_habit_url = habit_raw.strip().rstrip("/")
+            hkey_raw = entry.get("LiveHabitKey")
+            if hkey_raw is not None:
+                if not isinstance(hkey_raw, str) or not KEY_NAME_RE.match(hkey_raw.strip()):
+                    errors.append(f"{section}: node {name!r} LiveHabitKey must be the NAME of a key Probe holds "
+                                  f"(1-64 characters of a-z, 0-9, '.', '_' or '-'), never the key itself: "
+                                  f"put the key on the Keys tab and name it here.")
+                elif not habit_raw:
+                    errors.append(f"{section}: node {name!r} has a LiveHabitKey and no LiveHabitUrl - "
+                                  f"there is no live Callosum for the key to open.")
+                else:
+                    live_habit_key = hkey_raw.strip()
         else:
+            for stray in ("LiveHabitUrl", "LiveHabitKey"):
+                if stray in entry:
+                    warnings.append(f"{section}: node {name!r} has {stray!r}, which does nothing on a store - "
+                                    f"a habit is a Corpus Callosum's. Put it on the corpus that fans this store.")
             seed_ref = _as_ref(entry.get("Seed"), f"{section}: node {name!r} Seed", errors)
             neg_raw = entry.get("NegativeTest", False)
             if not isinstance(neg_raw, bool):
@@ -458,7 +500,8 @@ def _parse_section(pc: dict, section: str, count_key: str, cfg_key: str,
                              stores=entry.get("Stores") if is_corpus else None, idx=i,
                              seed_ref=seed_ref, negative_test=negative_test, live_url=live_url,
                              live_key=live_key, questions_ref=questions_ref, node_config=node_config, version=version,
-                             keys=node_keys, standalone=standalone))
+                             keys=node_keys, standalone=standalone,
+                             live_habit_url=live_habit_url, live_habit_key=live_habit_key))
 
     # Pass 1: bounds  Count-1 <= len <= Count
     if count is not None:
@@ -506,6 +549,16 @@ def _parse_regrades(raw, errors: list[str], warnings: list[str]) -> list[Regrade
                 warnings.append(f"CorpusRegrades {name!r}: unknown knob {key!r} - ignoring "
                                 f"(valid: {sorted(REGRADE_KNOBS)}).")
                 continue
+            if key == "learns":
+                # NOT A THING TO SWEEP. Every other knob is put back by the next
+                # /configure; what a Callosum learned while a set had learning on is not.
+                # The set after it would be asked with a different habit and report the
+                # difference as its own. The sweep holds learning still instead
+                # (regrade_live), whatever the corpus is deployed with.
+                errors.append(f"CorpusRegrades {name!r}: `learns` is not swept. A set that learns leaves a "
+                              f"different habit behind for every set after it, and /configure cannot put a "
+                              f"habit back. Say it once, in the corpus's Config.")
+                continue
             # if key in KNOBS_NEEDING_CAPABILITY:
             #     warnings.append(
             #         f"CorpusRegrades {name!r} sweeps {key!r}, which requires "
@@ -549,7 +602,7 @@ FED_FIELD: dict[str, str] = {
                                "satellite_top", "satellites_per_core", "satellite_order", "citation_edges_enabled",
                                "citation_budget", "citation_top", "name_budget", "edge_rows", "name_share",
                                "edge_order", "edge_witness", "witness_share", "name_near", "name_strong",
-                               "edge_said", "edge_words", "edge_words_other")},
+                               "edge_said", "edge_words", "edge_words_other", "learns")},
 }
 # Knobs that are PER-STORE overrides on a member rather than federation-level.
 STORE_FIELD: dict[str, str] = {"loci_weight": "weight", "loci_floor": "floor",
@@ -825,8 +878,21 @@ def compile_topology(probe_config: dict) -> CompiledTopology:
         # over it. Drives BOTH the federation knobs and the per-store kind-shorthand
         # (loci_floor / mem_weight / ...) resolution below.
         merged_cfg = {**corpus_default_config, **(per_corpus_config.get(p.name) or {})}
+        # A corpus handed a live habit is deployed NOT to learn, unless its Config says
+        # otherwise. Decided HERE, in the resolved config, so the boot yaml, a hot swap
+        # and the sweep's baseline all read one value and cannot disagree. Left learning,
+        # the habit it was handed is worn away by the test's own questions within one
+        # window of them, and the copy bought nothing.
+        if p.live_habit_url:
+            if "learns" not in merged_cfg:
+                merged_cfg["learns"] = False
+            elif merged_cfg["learns"] is True:
+                warnings.append(f"Corpus {p.name!r}: copies a live habit (LiveHabitUrl) and has learns: true, so "
+                                f"the copy is worn away by the run's own questions and two runs of one config "
+                                f"will not answer the same. Leave learns out to hold the copied habit still.")
         rc = ResolvedCorpus(name=p.name, port=p.port, flags=p.flags,
                             questions_ref=p.questions_ref,
+                            live_habit_url=p.live_habit_url, live_habit_key=p.live_habit_key,
                             config=merged_cfg, version=p.version, keys=dict(p.keys or {}),
                             # regrades .get() -> None when the key was absent, which is
                             # exactly the INHERIT signal regrade_live.sets_for_corpus wants.

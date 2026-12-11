@@ -29,7 +29,7 @@ REPORTED = {"k": 60, "n_results": 10, "budget_tokens": None, "satellite_share": 
             "satellite_share_full": 750, "satellite_top": 5, "satellites_per_core": 5, "satellite_order": "match",
             "citation_edges_enabled": True, "citation_budget": 3, "citation_top": 5, "name_budget": 2, "edge_rows": "all",
             "name_share": 0.15, "edge_order": "count", "edge_witness": False, "witness_share": 0.5, "name_near": 0.0,
-            "name_strong": 1.0, "edge_said": True, "edge_words": 0.25, "edge_words_other": False,
+            "name_strong": 1.0, "edge_said": True, "edge_words": 0.25, "edge_words_other": False, "learns": True,
             "satellite_edges_enabled": True, "satellite_budget": 3}
 
 

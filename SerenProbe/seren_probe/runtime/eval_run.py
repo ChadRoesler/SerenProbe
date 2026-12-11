@@ -113,6 +113,29 @@ async def run_topology_eval(state, body: dict | None = None) -> dict:
             "No questions to score against - set DefaultQuestions in the ProbeConfig "
             "(or a per-node Questions), or pass body.questions.")
 
+    # THE HABIT EACH CORPUS STANDS ON, settled before anything is seeded or asked
+    # (runtime.live_habit). A corpus that names a LiveHabitUrl is handed that
+    # Callosum's habit the first time a run finds no record of the copy. The record
+    # is the pod's (ts["habit"]) and is kept with its state at once, so the next run
+    # stands on the same habit and not on wherever the live one has moved to since.
+    # `rebake: true` in the body makes the copy again. A refusal (a key Probe does not
+    # hold, a Callosum too old to hand a habit on) stops the run HERE, before the
+    # seed, with nothing half-done.
+    habit_report: dict = {}
+    try:
+        from starlette.concurrency import run_in_threadpool
+        from . import keys as _keys
+        from . import live_habit
+        habit_report = await run_in_threadpool(
+            lambda: live_habit.settle_and_keep(
+                ts, topo, key_of=lambda name: _keys.resolve(name, getattr(state, "config", None)),
+                rebake=bool(body.get("rebake"))))
+    except live_habit.LiveHabitRefused as exc:
+        raise EvalInputError(str(exc))
+    except Exception as exc:        # noqa: BLE001 - a copy that half-happened is not a run to score
+        logger.error("could not settle the corpora's habits: %s", exc)
+        raise EvalFailed(f"the corpora's habits could not be settled: {exc}") from exc
+
     # SEED GUARD. seed_from_plan is ADDITIVE - it does NOT clear the stores
     # first - so seeding an already-seeded pod silently gives you a SECOND copy
     # of the whole corpus, and every metric quietly lies. A fresh spin-up is
@@ -204,6 +227,10 @@ async def run_topology_eval(state, body: dict | None = None) -> dict:
             "reseeding would stack a second copy of the corpus. Pass reseed:true to force it.")}
     if ei.warnings:
         results = {**results, "resolve_warnings": ei.warnings}
+    if habit_report:
+        # what each corpus's Callosum stood on when this run began: copied or learned,
+        # learning or held still, and how many questions each member's habit is built on
+        results = {**results, "habit": habit_report}
     state.eval_results = results
 
     # PERSIST, so the next process (or an adopt) knows this pod has been scored.
