@@ -301,7 +301,7 @@ def grade_corpus(hits: list, expected_content: list, k: int):
     return retrieved, relevant, coverage, density
 
 
-def _measure(scc_url: str, corpus_qs: list, n_results: int, k: int, on_q=None) -> dict:
+def _measure(scc_url: str, corpus_qs: list, n_results: int, k: int, on_q=None, grade=None) -> dict:
     """Search every corpus question at the container's CURRENT config and grade.
 
     on_q(done, total) fires per question. One combo is a full pass over this whole
@@ -313,7 +313,11 @@ def _measure(scc_url: str, corpus_qs: list, n_results: int, k: int, on_q=None) -
     for i, q in enumerate(corpus_qs):
         resp = _post(scc_url, "/search", {"query": q["query"], "n_results": n_results})
         hits = resp.get("hits", []) if isinstance(resp, dict) else []
-        retr, rel, cov, den = grade_corpus(hits, q["expected_content"], k)
+        # A corpus swept on the questions it inherits is graded by the evaluation's own
+        # grader, keys and refs resolved the way a column's are; a sweep handed only
+        # plain corpus questions keeps the content grader the two have always shared.
+        retr, rel, cov, den = (grade(hits, q["q"]) if grade is not None and q.get("q") is not None
+                               else grade_corpus(hits, q["expected_content"], k))
         results.append((retr, rel)); covs.append(cov); dens.append(den)
         surr.append(surroundings(hits, q["expected_content"], k))
         if on_q:
@@ -390,7 +394,7 @@ def sets_for_corpus(corpus, base_regrades: list) -> list:
 
 def _regrade_one_corpus(corpus, scc_url: str, corpus_qs: list, regrades: list,
                         all_override_keys: list, flag_map: dict, k: int,
-                        sort_by: str, on_combo=None, on_partial=None, on_q=None) -> dict:
+                        sort_by: str, on_combo=None, on_partial=None, on_q=None, grade=None) -> dict:
     """One corpus's full regrade: capture its current SCC config, force the
     baseline, sweep every CorpusRegrades set's combos, restore the baseline.
     Fully self-contained (its own scc_url, its own baseline/restore).
@@ -479,7 +483,7 @@ def _regrade_one_corpus(corpus, scc_url: str, corpus_qs: list, regrades: list,
         if on_q:
             on_q(0, len(corpus_qs), "current")
         base = _measure(scc_url, corpus_qs, cur_n, k,
-                        on_q=(lambda d, t: on_q(d, t, "current")) if on_q else None)
+                        on_q=(lambda d, t: on_q(d, t, "current")) if on_q else None, grade=grade)
         if on_combo:
             on_combo()
         set_rows = [{"name": "current",
@@ -517,7 +521,7 @@ def _regrade_one_corpus(corpus, scc_url: str, corpus_qs: list, regrades: list,
                     n_for = combo.get("n_results", cur_n)
                     agg = _measure(scc_url, corpus_qs, n_for, k,
                                    on_q=(lambda d, t, _n=rset.name: on_q(d, t, _n))
-                                   if on_q else None)
+                                   if on_q else None, grade=grade)
                     row = {"metrics": {m: agg.get(m, 0.0) for m in _METRICS}, "params": combo}
                     row["delta"] = {m: round(row["metrics"][m] - base.get(m, 0.0), 4)
                                     for m in ("ndcg", "docket_coverage", "recall", "mrr")}
@@ -555,7 +559,8 @@ def run_live_regrade(topology, url_of: dict, questions, *, k: int = 10,
                      sort_by: str = "docket_coverage",
                      max_parallel_corpora: int = 8,
                      report_progress: bool = False,
-                     set_filter=None, corpus_filter=None) -> dict:
+                     set_filter=None, corpus_filter=None,
+                     questions_by_store=None, ref_to_id=None, get_params=None) -> dict:
     """Roll every CorpusRegrades set against every (non-catch-all) corpus by
     reconfiguring the LIVE SCC container and re-searching. Returns per-corpus
     best-per-set + EVERY combo it measured + the delta vs the container's CURRENT
@@ -608,7 +613,7 @@ def run_live_regrade(topology, url_of: dict, questions, *, k: int = 10,
     # know which containers are ours before the first knob is turned.
     from .write_guard import allow_targets
     allow_targets(url_of.values())
-    if not corpus_qs:
+    if not corpus_qs and not questions_by_store:
         return {"corpora": [], "note": "No corpus questions to regrade."}
     # NO early-out on an empty top-level `regrades`. That guard predates per-corpus
     # sets and would kill rule 2 outright -- "no base, a few corpora define their own"
@@ -616,6 +621,31 @@ def run_live_regrade(topology, url_of: dict, questions, *, k: int = 10,
     # Whether there is anything to do is decided per corpus by sets_for_corpus, below.
 
     flag_map = {n.name: (n.flags or []) for n in topology.loci}
+
+    # WHAT EACH CORPUS IS ASKED (11 Dec 2026). An evaluation scores a corpus on its own
+    # cross-store questions PLUS everything its members answer: that second half is
+    # the dilution measure, whether fusion kept what a store already knew. The sweep
+    # asked every corpus one list, the questions written for a corpus, and so never
+    # asked an inherited one; a corpus with no questions of its own was swept on
+    # another corpus's. It was tuning the knobs on half of what the evaluation then
+    # judged them by. With `questions_by_store` (the resolver's own answer to "what is
+    # this column scored on") each corpus is asked exactly that, and graded by the
+    # evaluation's grader, since an inherited question is scored by a fact's key or a
+    # memory's ref and not by text. Without it, the old list and the old grader.
+    def _asked_and_graded(corpus):
+        own = (questions_by_store or {}).get(corpus.name)
+        if own is None:
+            return corpus_qs, None
+        from . import live_eval
+        qs = [{"query": q.query, "expected_content": list(q.expect_content), "q": q} for q in own
+              if not getattr(q, "expect_empty", False)
+              and (q.expect_content or getattr(q, "expect_key", None) or getattr(q, "expect_ref", None))]
+        loci_urls = {n.name: url_of[n.name] for n in topology.loci if n.name in url_of}
+        keys = live_eval.ColumnKeys([(s.name, loci_urls[s.name]) for s in corpus.stores if s.name in loci_urls],
+                                    get_params or live_eval._get_params)
+        refs = live_eval.ColumnRefs(ref_to_id or {}, corpus.name,
+                                    live_eval.memories_fanned(topology, corpus.name, "corpus"))
+        return qs, (lambda hits, q: live_eval._grade(hits, q, "corpus", keys.resolve, refs.resolve, k))
     # all_override_keys is no longer computed globally: knob-capability must be
     # checked against the knobs a corpus ACTUALLY sweeps. See the per-corpus
     # `own_keys` below.
@@ -716,12 +746,16 @@ def run_live_regrade(topology, url_of: dict, questions, *, k: int = 10,
             # plain rrf_k sweep must not be hard-errored because some OTHER corpus
             # opted into a hops set its SCC cannot do.
             own_keys = [ok for rs in sets for ok in rs.overrides]
+            asked, grade = _asked_and_graded(corpus)
+            if not asked:
+                raise ValueError("this corpus has no question with an answer to grade by")
             out = _regrade_one_corpus(
-                corpus, scc_url, corpus_qs, sets, own_keys,
+                corpus, scc_url, asked, sets, own_keys,
                 flag_map, k, sort_by,
                 on_combo=_bump if _progress else None,
                 on_partial=_partial if _progress else None,
-                on_q=_qprog if _progress else None)
+                on_q=_qprog if _progress else None, grade=grade)
+            out["question_count"] = len(asked)      # what THIS corpus was asked, which is no longer one number for all
             corpora_out.append(out)
             if _progress:
                 _progress.publish(corpus.name, out)

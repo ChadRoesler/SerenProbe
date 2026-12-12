@@ -70,6 +70,8 @@ HTTPX_ALLOWED = {
     "regrade",         # capture/replay CLI -- read-only, POST /search only
     "regrade_live",    # the live SCC knob sweep (writes go through write_guard)
     "docker_env",      # health-gates the containers it started
+    "bake",            # grows a store with a real hippocampus (its writes, and the store the
+                       # hippocampus writes to, go through write_guard)
 }
 
 

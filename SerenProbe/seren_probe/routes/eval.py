@@ -727,6 +727,18 @@ async def run_regrade(request: Request):
             except live_habit.LiveHabitRefused as exc:
                 raise HTTPException(status_code=400, detail=str(exc))
 
+        # THE ANSWER KEY for the questions a corpus inherits from its members, which are
+        # scored by a memory's ref: rebuilt once for the whole sweep (the pod is already
+        # seeded, and a sweep never seeds), not once a combo.
+        sweep_refs: dict = {}
+        sweep_key_notes: list[str] = []
+        if run_live:
+            from ..runtime.live_eval import answer_key_for_seeded_pod
+            _inherited = [q for c in topo.corpus for q in (ei.questions_by_store or {}).get(c.name, [])]
+            sweep_refs, sweep_key_notes = await run_in_threadpool(
+                lambda: answer_key_for_seeded_pod(topo, ts["url_of"], _inherited, seed_by_store=ei.seed_by_store,
+                                                  key_of=lambda name: _keys.resolve(name, _app_cfg)))
+
         # SAVED CAPTURES, staleness-gated HERE. A capture older than the pod's
         # seeded_at describes data that no longer exists; a question-hash mismatch
         # cannot answer the current queries. Either way it is EXCLUDED -- the engine
@@ -767,7 +779,8 @@ async def run_regrade(request: Request):
                 for row in c.get("sets", []):
                     row["engine"] = engine
                 slot = merged.setdefault(name, {"corpus": name, "sets": []})
-                for key in ("flavor", "error", "habit_held"):      # habit_held: the live sweep turned learning off for its length
+                # habit_held: the live sweep turned learning off for its length; question_count: what this corpus was asked
+                for key in ("flavor", "error", "habit_held", "question_count"):
                     if key in c and key not in slot:
                         slot[key] = c[key]
                 slot.setdefault(f"baseline_{engine}", c.get("baseline"))
@@ -793,7 +806,9 @@ async def run_regrade(request: Request):
                 max_parallel_corpora=body.get("max_parallel_corpora", 1),
                 report_progress=True,
                 set_filter=(is_packet_coupled if mode == "auto" else None),
-                corpus_filter=corpus_filter), "live")
+                corpus_filter=corpus_filter,
+                # each corpus is asked what an evaluation scores it on, inherited questions included
+                questions_by_store=ei.questions_by_store, ref_to_id=sweep_refs), "live")
 
         results = {
             "corpora": list(merged.values()),
@@ -814,6 +829,8 @@ async def run_regrade(request: Request):
             results["corpus"] = one_corpus
         if habit_report:
             results["habit"] = habit_report
+        if sweep_key_notes:
+            results["ground_truth"] = sweep_key_notes
         if stale_notes:
             results["stale_captures"] = stale_notes
         if not scc_ok:

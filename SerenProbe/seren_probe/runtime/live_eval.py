@@ -219,6 +219,159 @@ from ..core.edges import (  # noqa: E402
 )
 
 
+class ColumnKeys:
+    """expect_key -> the canonical Loci id for ONE column, optionally
+    store-qualified. One rule, used by the evaluation and by the knob sweep, so
+    the two grade a question the same way.
+
+    WHY THE QUALIFIER EXISTS. Loci keys are CATEGORY-scoped since the category
+    restructure -- 'stats/race', 'combat/weapon'. That is unambiguous while one
+    store holds one tenant, which is true of every per-entity store. It stops
+    being true the moment a corpus fans six characters: there are then six rows
+    answering to 'stats/race', the loop used to take the FIRST member that
+    replied, and the cache then pinned that id for every later question in the
+    column. One question got the right answer key and five got another
+    character's -- scoring as a false miss when the wrong row didn't rank and a
+    false HIT when it did. Noise whose direction depends on member ordering,
+    which is worse than a bug that fails honestly.
+
+    So a question may name its tenant: 'Edricmer-loci:stats/race'. The shape
+    deliberately mirrors resolve_ref, which has always tried '{store}:{ref}'
+    before the bare handle. Bare keys keep the old loop, so nothing
+    single-tenant changes; a bare key asked of a column that fans more than one
+    Loci is recorded in `ambiguous`.
+
+    `fact_urls` is (store_name, url) pairs: the Loci a key can be looked up in.
+    For a corpus that is the Loci it fans, never the corpus's own url (an SCC
+    fuses; it does not serve facts)."""
+
+    def __init__(self, fact_urls, get_params):
+        self.fact_urls = list(fact_urls)
+        self.by_store = dict(self.fact_urls)
+        self.cache: dict[str, str] = {}
+        self.ambiguous: set[str] = set()
+        self._get_params = get_params
+
+    def split(self, pk):
+        """'Edricmer-loci:stats/race' -> ('Edricmer-loci', 'stats/race').
+        Anything else -> (None, pk). Only splits when the head names a store
+        this column actually fans, so a stray colon in a key can't be
+        mistaken for a qualifier."""
+        if ":" in pk:
+            head, rest = pk.split(":", 1)
+            if head in self.by_store:
+                return head, rest
+        return None, pk
+
+    def fetch(self, furl, path_key):
+        project, key = path_key.split("/", 1) if "/" in path_key else ("*", path_key)
+        data = self._get_params(furl, "/fact", {"project": project, "key": key})
+        return data.get("id", "") if isinstance(data, dict) else ""
+
+    def resolve(self, pk):
+        if pk in self.cache:
+            return self.cache[pk]
+        store, bare = self.split(pk)
+        rid = ""
+        if store is not None:
+            rid = self.fetch(self.by_store[store], bare)
+        else:
+            if len(self.fact_urls) > 1:
+                self.ambiguous.add(pk)
+            for _sname, furl in self.fact_urls:
+                rid = self.fetch(furl, bare)
+                if rid:
+                    break
+        self.cache[pk] = rid
+        return rid
+
+
+class ColumnRefs:
+    """expect_ref -> the id a memory has in ONE column: the mirror of ColumnKeys,
+    and like it one rule for the evaluation and the knob sweep.
+
+    A ref is recorded twice, "node:ref" and bare, and the bare one belongs to
+    the FIRST Memory in the pod that claimed it. That is the right answer while
+    a pod holds each ref once. Put the same memories in two Memory nodes (the
+    same seed file, or two copies of one live store, which is how two releases
+    are compared on the same data) and a corpus over the second one was graded
+    by the first one's ids: "corpus:ref" was never written, the bare one
+    answered, and the corpus was asked for rows it cannot return. It read as a
+    release that had lost a tenth of its nDCG (run 59328e7d, 11 Dec 2026); every
+    fact question in the two columns scored the same and every memory question
+    did not.
+
+    So a column resolves a ref where it could have come from: its own name, then
+    the Memory nodes it fans (`members`, in the column's own order), then the
+    bare handle. A Memory or Loci column has no members and resolves as it
+    always did. A ref that names its node ("notes:plant") is found by the last
+    step, as before. When more than one member holds a ref under different ids
+    the first member is taken and the ref is recorded in `ambiguous`."""
+
+    def __init__(self, ref_to_id, name, members=()):
+        self.ref_to_id = ref_to_id if ref_to_id is not None else {}
+        self.name = name
+        self.members = list(members)
+        self.ambiguous: set[str] = set()
+
+    def resolve(self, ref):
+        own = self.ref_to_id.get(f"{self.name}:{ref}")
+        if own:
+            return own
+        fanned = [rid for rid in (self.ref_to_id.get(f"{m}:{ref}") for m in self.members) if rid]
+        if fanned:
+            if len(set(fanned)) > 1:
+                self.ambiguous.add(ref)
+            return fanned[0]
+        return self.ref_to_id.get(ref) or ""
+
+
+def memories_fanned(topology, name: str, kind: str) -> list[str]:
+    """The Memory nodes a corpus column fans, in its own order; nothing for any
+    other column."""
+    if kind != "corpus":
+        return []
+    memories = {n.name for n in topology.memory}
+    c = next((c for c in topology.corpus if c.name == name), None)
+    return [s.name for s in (c.stores if c else []) if s.name in memories]
+
+
+def answer_key_for_seeded_pod(topology, url_of, questions, *, seed_by_store=None, key_of=None, transport_post=None,
+                              max_parallel_stores: int = 8, max_parallel_items: int = 8) -> tuple[dict, list[str]]:
+    """ref -> the id it has in the pod, for a pod that is ALREADY seeded, with
+    notes for whoever reads the run. The two rebuilds an evaluation makes when
+    it does not seed, for a caller that never seeds (the knob sweep): seeded
+    memories are found again by their exact text, and a copy of a live store
+    is matched to its source by its words. Nothing is written.
+
+    Without it a question scored by expect_ref resolves nothing, and a healthy
+    corpus reads as one that finds nothing (see rehydrate_ref_map)."""
+    needed = {r for q in questions
+              for r in list(getattr(q, "expect_ref", None) or []) + list(getattr(q, "stale_ref", None) or [])}
+    if not needed:
+        return {}, []
+    ref_to_id: dict = {}
+    notes: list[str] = []
+    if seed_by_store:
+        from ..core.seed_dataset import rehydrate_ref_map
+        ref_to_id, unresolved = rehydrate_ref_map(topology, seed_by_store, url_of, transport_post or post,
+                                                  max_parallel_stores=max_parallel_stores,
+                                                  max_parallel_items=max_parallel_items)
+        if unresolved:
+            notes.append(f"WARNING: {len(unresolved)} seeded ref(s) could not be bound to a row in the pod "
+                         f"({', '.join(unresolved[:6])}{'...' if len(unresolved) > 6 else ''}): questions expecting "
+                         f"them are unscored, not misses.")
+    if any(getattr(n, "live_url", None) for n in topology.loci + topology.memory):
+        from .live_import import live_ref_map
+        live_refs, unbound = live_ref_map(topology, url_of, key_of=key_of)
+        ref_to_id = {**ref_to_id, **live_refs}
+        if unbound:
+            notes.append(f"WARNING: {len(unbound)} memories in the live store have no copy in the pod with the same "
+                         f"words ({', '.join(unbound[:6])}{'...' if len(unbound) > 6 else ''}): written or reworded "
+                         f"since the copy was made. Questions expecting them are unscored, not misses.")
+    return ref_to_id, notes
+
+
 def _grade(hits, q, kind, resolve_key, resolve_ref, k):
     """(retrieved, relevant, coverage, density) for one query vs one store.
     Honest ground truth from expect_key (loci canonical id) + expect_ref (memory
@@ -571,62 +724,10 @@ def run_topology_evaluation(topology, url_of, questions, *, seed_by_store=None,
         return []          # memory has no /fact; expect_key on a memory question is already warned
 
     def eval_store(name, url, kind, qs, fact_urls, max_parallel_questions=8, on_progress=None):
-        _key_cache: dict[str, str] = {}
-        _fact_by_store = dict(fact_urls)
-        _ambiguous_keys: set[str] = set()
-
-        def _split_qualified(pk):
-            """'Edricmer-loci:stats/race' -> ('Edricmer-loci', 'stats/race').
-            Anything else -> (None, pk). Only splits when the head names a store
-            this column actually fans, so a stray colon in a key can't be
-            mistaken for a qualifier."""
-            if ":" in pk:
-                head, rest = pk.split(":", 1)
-                if head in _fact_by_store:
-                    return head, rest
-            return None, pk
-
-        def _fetch_fact_id(furl, path_key):
-            project, key = path_key.split("/", 1) if "/" in path_key else ("*", path_key)
-            data = get_params(furl, "/fact", {"project": project, "key": key})
-            return data.get("id", "") if isinstance(data, dict) else ""
-
-        def resolve_key(pk):
-            """expect_key -> the canonical Loci id, optionally store-qualified.
-
-            WHY THE QUALIFIER EXISTS. Loci keys are CATEGORY-scoped since the
-            category restructure -- 'stats/race', 'combat/weapon'. That is
-            unambiguous while one store holds one tenant, which is true of every
-            per-entity store. It stops being true the moment a corpus fans six
-            characters: there are then six rows answering to 'stats/race', this
-            loop used to take the FIRST member that replied, and _key_cache then
-            pinned that id for every later question in the column. One question
-            got the right answer key and five got another character's -- scoring
-            as a false miss when the wrong row didn't rank and a false HIT when it
-            did. Noise whose direction depends on member ordering, which is worse
-            than a bug that fails honestly.
-
-            So a question may name its tenant: 'Edricmer-loci:stats/race'. The
-            shape deliberately mirrors resolve_ref, which has always tried
-            '{store}:{ref}' before the bare handle.
-
-            Bare keys keep the old loop, so nothing single-tenant changes.
-            """
-            if pk in _key_cache:
-                return _key_cache[pk]
-            store, bare = _split_qualified(pk)
-            rid = ""
-            if store is not None:
-                rid = _fetch_fact_id(_fact_by_store[store], bare)
-            else:
-                if len(fact_urls) > 1:
-                    _ambiguous_keys.add(pk)
-                for _sname, furl in fact_urls:
-                    rid = _fetch_fact_id(furl, bare)
-                    if rid:
-                        break
-            _key_cache[pk] = rid
-            return rid
+        # expect_key -> Loci id: the one rule, shared with the knob sweep (ColumnKeys, above)
+        _keys = ColumnKeys(fact_urls, get_params)
+        _fact_by_store, _ambiguous_keys = _keys.by_store, _keys.ambiguous
+        _split_qualified, _fetch_fact_id, resolve_key = _keys.split, _keys.fetch, _keys.resolve
 
         _stale_cache: dict[str, set] = {}
 
@@ -685,8 +786,9 @@ def run_topology_evaluation(topology, url_of, questions, *, seed_by_store=None,
                 return False
             return bool(resolve_key(pk))
 
-        def resolve_ref(ref):
-            return ref_to_id.get(f"{name}:{ref}") or ref_to_id.get(ref) or ""
+        # expect_ref -> Memory id: the one rule, shared with the knob sweep (ColumnRefs, above)
+        _refs = ColumnRefs(ref_to_id, name, memories_fanned(topology, name, kind))
+        resolve_ref = _refs.resolve
 
         def holds_ref(ref):
             """Does THIS store hold that ref? NAMESPACED ONLY -- never the bare fallback.
@@ -963,6 +1065,11 @@ def run_topology_evaluation(topology, url_of, questions, *, seed_by_store=None,
         if _ambiguous_keys:
             snap["ambiguous_keys"] = sorted(_ambiguous_keys)[:20]
             snap["ambiguous_key_count"] = len(_ambiguous_keys)
+        # The same for a ref: a column that fans more than one Memory holding it
+        # under different ids took the first, and says which refs those were.
+        if _refs.ambiguous:
+            snap["ambiguous_refs"] = sorted(_refs.ambiguous)[:20]
+            snap["ambiguous_ref_count"] = len(_refs.ambiguous)
         return snap
 
     report: dict[str, dict] = {}
