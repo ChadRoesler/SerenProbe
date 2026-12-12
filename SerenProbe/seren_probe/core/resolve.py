@@ -40,6 +40,8 @@ def _seed_ref_for(node: ResolvedNode, default_for_kind: str | None) -> str | Non
         return None
     if node.live_url:              # live-import node: real data copied in, not synthetic
         return None
+    if getattr(node, "bake", None):   # baked node: grown from its episodes, filled from the kept bake
+        return None
     return default_for_kind
 
 
@@ -76,7 +78,7 @@ def resolve_plan(topology: CompiledTopology, *,
                 # A negative store with no decoy is a deliberate (compiler-warned)
                 # choice - stay quiet. A NON-negative store with nothing to seed
                 # is almost certainly a mistake - flag it.
-                if not n.negative_test and not n.live_url:
+                if not n.negative_test and not n.live_url and not getattr(n, "bake", None):
                     dflt = "DefaultLociSeed" if kind_key == "loci" else "DefaultMemorySeed"
                     warnings.append(f"{kind_key} store {n.name!r} has no seed source "
                                     f"(no Seed, no {dflt}) - it'll seed empty.")
@@ -270,7 +272,8 @@ def resolve_eval_inputs(topology: CompiledTopology, body: dict | None = None, *,
     has_seed_intent = bool(
         topology.default_loci_seed or topology.default_memory_seed
         or any(n.seed_ref for n in topology.loci + topology.memory)
-        or any(n.live_url for n in topology.loci + topology.memory))
+        or any(n.live_url for n in topology.loci + topology.memory)
+        or any(getattr(n, "bake", None) for n in topology.memory))
     seed_by_store = plan.seed_by_store if has_seed_intent else None
     warnings = list(plan.warnings) if has_seed_intent else []
 

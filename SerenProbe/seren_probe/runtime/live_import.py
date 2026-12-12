@@ -381,6 +381,23 @@ def _note(refs, live_row, answer) -> None:
         refs[live_row["id"]] = answer["id"]
 
 
+def kept_reader(doc: dict):
+    """A bake Probe keeps (runtime/bakes.py), read the way a live store is: the
+    same three reads, answered from the kept rows. Nothing is asked of anyone."""
+    rows = doc.get("rows") or {}
+
+    def read(url, path, *args, **kw):
+        return {"entries": list(rows.get(str(path).strip("/").split("?", 1)[0], []) or [])}
+    return read
+
+
+def _kept_refs(doc: dict, mine: dict) -> dict:
+    """{an episode's ref: the id its row got in the target}: an episode's ref
+    means the kept row it lives in (bakes.where_refs_went), and `mine` says
+    which target row each kept row became."""
+    return {ref: mine[row] for ref, row in (doc.get("refs") or {}).items() if row in mine}
+
+
 def _bind(node_name: str, mine: dict, into) -> None:
     """A node's {live id: target id} into the map the eval reads: once under
     "node:id" and once bare, first node to claim a bare id keeping it, exactly as
@@ -392,7 +409,7 @@ def _bind(node_name: str, mine: dict, into) -> None:
         into.setdefault(ref, minted)
 
 
-def live_ref_map(topology, url_of, *, get=_get, key_of=None) -> tuple[dict, list]:
+def live_ref_map(topology, url_of, *, get=_get, key_of=None, bakes=None) -> tuple[dict, list]:
     """{live id: target id} for every Memory node that holds a copy of a live
     store, rebuilt WITHOUT copying again: both sides are read and each live row is
     matched to the target row with the same words. Two rows with the same words
@@ -401,7 +418,11 @@ def live_ref_map(topology, url_of, *, get=_get, key_of=None) -> tuple[dict, list
     matched in order. Returns (map, the live ids no target row answered to).
 
     For the second eval on a pod and every one after, and for a pod seeded by the
-    Seed button: the map made while copying lives only in that request."""
+    Seed button: the map made while copying lives only in that request.
+
+    `bakes` is {node: the bake Probe keeps for it}: such a node is matched to its
+    kept rows the same way, and an episode's ref is bound through the row it
+    lives in."""
     out: dict = {}
     unbound: list = []
 
@@ -415,7 +436,8 @@ def live_ref_map(topology, url_of, *, get=_get, key_of=None) -> tuple[dict, list
             yield r, (words.get(r.get("id"), ""), m.get("kind") or "", words.get(m.get("core_id"), ""))
 
     for n in topology.memory:
-        if not getattr(n, "live_url", None):
+        kept = (bakes or {}).get(n.name)
+        if not getattr(n, "live_url", None) and kept is None:
             continue
         exact: dict[tuple, list] = {}       # (words, kind, its core's words) -> target ids
         loose: dict[str, list] = {}         # words alone, for a row whose kind or home differs in the copy
@@ -425,7 +447,8 @@ def live_ref_map(topology, url_of, *, get=_get, key_of=None) -> tuple[dict, list
         mine: dict = {}
         taken: set = set()
         later: list = []
-        for r, key in keyed(rows_of(_reader(n, get, key_of), n.live_url)):
+        source = rows_of(kept_reader(kept), "") if kept is not None else rows_of(_reader(n, get, key_of), n.live_url)
+        for r, key in keyed(source):
             if not r.get("id"):
                 continue
             waiting = [x for x in exact.get(key, []) if x not in taken]
@@ -441,11 +464,14 @@ def live_ref_map(topology, url_of, *, get=_get, key_of=None) -> tuple[dict, list
                 taken.add(waiting[0])
             else:
                 unbound.append(r["id"])
+        if kept is not None:
+            mine.update(_kept_refs(kept, mine))
         _bind(n.name, mine, out)
     return out, unbound
 
 
-def import_live_stores(topology, url_of, *, post=_post, get=_get, delete=_delete, key_of=None, refs_out=None) -> dict:
+def import_live_stores(topology, url_of, *, post=_post, get=_get, delete=_delete, key_of=None, refs_out=None,
+                       bakes=None) -> dict:
     """For every Loci/Memory node carrying a LiveStoreUrl, copy its live data into
     the container target. Returns {node_name: {kind, source, ...counts}}. Read-only
     on every live source; writes only ever hit url_of[node].
@@ -457,7 +483,11 @@ def import_live_stores(topology, url_of, *, post=_post, get=_get, delete=_delete
     used and never its value.
 
     refs_out, a dict handed in, is filled with the answer key for the copied
-    memories: {"node:live id" and bare live id -> the id its copy got}."""
+    memories: {"node:live id" and bare live id -> the id its copy got}.
+
+    `bakes` is {node: the bake Probe keeps for it} (runtime/bakes.py). Such a
+    Memory node is filled from its kept rows by the same copy, and its report
+    names the bake; the answer key gets its rows and its episodes' refs."""
     live = [(n, "loci") for n in topology.loci if getattr(n, "live_url", None)] + \
            [(n, "memory") for n in topology.memory if getattr(n, "live_url", None)]
     readers = {n.name: _reader(n, get, key_of) for n, _ in live}
@@ -473,4 +503,14 @@ def import_live_stores(topology, url_of, *, post=_post, get=_get, delete=_delete
         out[n.name] = {"kind": kind, "source": n.live_url, **counts}
         if getattr(n, "live_key", None):
             out[n.name]["key"] = n.live_key
+    for n in topology.memory:
+        kept = (bakes or {}).get(n.name)
+        if kept is None:
+            continue
+        mine = {}
+        name = str(kept.get("fingerprint") or "")
+        counts = import_memory(f"bake:{name}", url_of[n.name], post=post, get=kept_reader(kept), delete=delete, refs=mine)
+        mine.update(_kept_refs(kept, mine))
+        _bind(n.name, mine, refs_out)
+        out[n.name] = {"kind": "memory", "source": f"bake {name}", "bake": name, **counts}
     return out

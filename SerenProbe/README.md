@@ -161,6 +161,52 @@ id it has in the live store as its ref, so a question can point at a real memory
       - { Name: mine-loci, Port: 7521, Flags: [vector], LiveStoreUrl: "http://192.0.2.10:7422", LiveStoreKey: my-loci }
 ```
 
+**A long-term that was grown, not written.** A seeded Memory is authored: its cores and satellites are whatever the
+seed file says. A real one is grown: dated episodes sit in short-term for their week, and at each sleep a hippocampus
+decides what becomes a core, what is kept beside one and what is let go. Give a Memory node a `Bake` in place of a
+`Seed` and Probe grows its long-term that way, once, with a real SerenHippocampus over the episodes you give it, one
+sleep a story-day, and keeps what grew. Every pod after that fills the node from what was kept, so the model is paid
+for once and every run stands on the same store.
+
+```yaml
+  Memory:
+    MemoryConfigs:
+      - Name: grown-mem
+        Port: 7520
+        Bake:
+          Episodes: story.episodes.yaml   # [{day: 1, content: "...", topic: garden, ref: ep-001}, ...], days from 1
+          Reviewer: approve               # the policy that reviews each draft: approve lands everything proposed
+          HouseLifetimeDays: 8            # how long the house being imitated keeps a short-term
+          Model:                          # the hippocampus's own `model:` block; leave it out for a mechanical bake
+            url: "http://192.0.2.20:8090/v1"
+            name: small
+          ModelKeys: { lodestar_token: my-lodestar }   # a secret of the model's lifecycle: the NAME of a key Probe holds
+          Sleep: { promote_min_evidence: 3 }           # fields of the hippocampus's own `sleep:` block
+```
+
+- **Growing it.** `GET /bake` says which bakes the active config asks for and which Probe keeps. `POST /bake/run` grows
+  the ones it does not; `{"again": true}` grows them afresh and `{"node": "grown-mem"}` only that node's. A bake is
+  grown in a pod of one under the pod's own name, so it is refused while a pod is up, and a pod is refused while a bake
+  is being grown. An evaluation or a seed that meets a bake not grown yet stops before it writes anything, and says so.
+- **One bake, many nodes.** A bake is named by what it was asked for: its episodes, model, reviewer, lifetime and sleep
+  settings. Two nodes that ask for the same thing share one, which is how two Memory releases are compared over the
+  same grown store. How the model is reached (a key, a timeout) is not part of the name.
+- **What is kept.** The grown store's rows, in Probe's own state folder (`bakes/`), and a node is filled from them by
+  the copy a live store goes through. So a baked node may differ from the store it was grown in by release, embedder
+  and Config, and its short-term is as old as the pod it is in.
+- **Questions.** An episode may carry a `ref`. A question that names it (`expect_ref`) is answered by the row the
+  episode lives in after the bake: itself if it is still in short-term, or the long-term row made from it. An episode
+  the hippocampus let go is listed in the bake's `let_go` and has no row.
+- **The model.** `Model` is handed to the hippocampus as it is, its `lifecycle` included, so a model a Lodestar or an
+  Observatory starts on demand is started for the bake and let go after it. A key is never written into the block:
+  `ModelKeys` names one Probe holds. With no `Model` the hippocampus runs mechanically (a topic over the bar becomes a
+  core from its longest episode and nothing is ever attached): free, repeatable and crude.
+- **The record.** A run names the bake each baked node stood on (`bakes` in its results): when it was grown, by which
+  model and releases, and what it holds.
+
+Growing a bake needs the hippocampus beside Probe: `pip install "seren-probe[bake]"`. Filling a node from a kept bake
+needs nothing extra.
+
 **Standalone stores.** A store no corpus fans normally draws a warning, because usually it was forgotten. Mark it `Standalone: true` when it's on its own *on purpose*, an A/B of the store itself (worldgen's atomic-vs-fat Loci shapes, each with the vector and on the floor), scored as its own column against its own `Questions`. It's kept out of the catch-all and the warning goes quiet; a corpus that fans it anyway is warned about instead.
 
 A complete, validated example ships in [`examples/`](examples/): `meridian.loci.yaml` + `meridian.memory.yaml` + `meridian.questions.yaml` — a small interlocking fictional stack with three multi-fact briefing questions — plus `unrelated.yaml`, an off-topic seed for a decoy store. The test suite loads them, so they cannot quietly stop being true. Point the ProbeConfig's `Default*Seed` / `DefaultQuestions` at them (or inline the content for a fully self-contained upload), then just `POST /eval/run` with an empty body.
@@ -522,6 +568,7 @@ Docker configs land in `<state_dir>/docker_configs`, with two exceptions: `SEREN
 pip install seren-probe            # core: eval + dashboard against live stores
 pip install "seren-probe[mcp]"     # + MCP surface for connected models
 pip install "seren-probe[corp]"    # + OS-trust-store TLS for intercepting proxies
+pip install "seren-probe[bake]"    # + seren-hippocampus, to grow a Memory's long-term (a node's Bake)
 pip install "seren-probe[dev]"     # + pytest for hacking on the harness
 ```
 
@@ -561,7 +608,10 @@ seren_probe/
     regrade.py         #   capture-once / replay-many SCC fusion sweep
     docker_env.py      #   compile → emit → compose up → health-gate, adopt, teardown
     write_guard.py     #   refuses any write that isn't to a container SerenProbe started
-  routes/              # /eval, /docker, /eval/config
+    live_import.py     #   a copy of a live store, or of a kept bake, into a pod's node
+    bake.py            #   grows a Memory's long-term with a real hippocampus, one sleep a story-day
+    bakes.py           #   a node's Bake: the store it is grown in, keeping what grew, finding it again
+  routes/              # /eval, /docker, /eval/config, /bake (oven.py)
   mcp/                 # the MCP surface (run_evaluation, get_eval_results, get_store_config)
   app.py               # FastAPI dashboard wiring
   viewer/              # the operator dashboard UI

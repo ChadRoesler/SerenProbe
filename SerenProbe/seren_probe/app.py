@@ -40,6 +40,7 @@ from .config import SerenProbeConfig, load_config
 from .routes import eval as eval_routes
 from .routes import config as config_routes
 from .routes import docker as docker_routes
+from .routes import oven as bake_routes               # the /bake routes, named for the oven (runtime/bake.py and bakes.py hold the stems)
 from .routes import inquisition as bundle_routes   # the .iqz routes, named for the bundle (runtime/bundles.py holds the stem)
 from .routes import locksmith as key_routes        # the /keys routes, named for the locksmith (runtime/keys.py holds the stem)
 
@@ -227,6 +228,7 @@ def create_app(config: SerenProbeConfig | None = None) -> FastAPI:
     app.include_router(eval_routes.router)
     app.include_router(config_routes.router)
     app.include_router(docker_routes.router)
+    app.include_router(bake_routes.router)
     app.include_router(bundle_routes.router)
     app.include_router(key_routes.router)
 

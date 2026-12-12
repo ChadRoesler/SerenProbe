@@ -103,6 +103,7 @@ def window_for(cycle: int, last_day: int, store_lifetime: float, house_lifetime:
 
 
 def bake_memory(memory_url: str, episodes: list[dict], *, model_url: str = "", model_name: str = "",
+                model: Optional[dict] = None,
                 reviewer: str = "approve", house_lifetime_days: float = 8.0, sleep: Optional[dict] = None,
                 bearer: str = "", transport: Optional[httpx.BaseTransport] = None,
                 log: Optional[Callable[[str], None]] = None, on_cycle: Optional[Callable[[dict], None]] = None,
@@ -114,7 +115,11 @@ def bake_memory(memory_url: str, episodes: list[dict], *, model_url: str = "", m
     The store must be empty and must run with a lifetime long enough for the
     story (see the module's note); both are checked before anything is
     written. `sleep` overrides fields of the hippocampus's sleep config
-    (promote_min_evidence and the like). `model_url` empty is mechanical."""
+    (promote_min_evidence and the like). `model_url` empty is mechanical.
+    `model` is the hippocampus's own `model:` block, whole (its url and name,
+    its timeouts, and the lifecycle that starts it), and wins over `model_url`
+    and `model_name`. An episode may carry a `ref`: the record's `refs` says
+    which short-term each became, so the caller can say where it went."""
     if reviewer not in REVIEWERS:
         raise BakeRefused(f"bake reviewer {reviewer!r} is not one Probe has: {', '.join(REVIEWERS)}.")
     HippocampusConfig, ModelConfig, SleepConfig, MemoryClient, Hippocampus = _hippocampus()
@@ -155,18 +160,24 @@ def bake_memory(memory_url: str, episodes: list[dict], *, model_url: str = "", m
 
         state_dir = tempfile.mkdtemp(prefix="seren-probe-bake-")
         mem = MemoryClient(memory_url, bearer=bearer, timeout=300.0, transport=transport)
+        hip = None
         try:
             # the hippocampus, with every road out of it closed: nobody is woken, no brief is asked for
             sleep_cfg = SleepConfig(mode="external", flow="aging", brief_request=False,
                                     state_path=f"{state_dir}/state.json", **(sleep or {}))
-            cfg = HippocampusConfig(model=ModelConfig(url=model_url or ""), sleep=sleep_cfg)
-            if model_name and hasattr(cfg.model, "name"):
-                cfg.model.name = model_name
+            if model:
+                cfg = HippocampusConfig(model=ModelConfig(**model), sleep=sleep_cfg)
+                model_url, model_name = cfg.model.url, str(model.get("name") or "")
+            else:
+                cfg = HippocampusConfig(model=ModelConfig(url=model_url or ""), sleep=sleep_cfg)
+                if model_name and hasattr(cfg.model, "name"):
+                    cfg.model.name = model_name
             if hasattr(cfg, "ripple"):
                 cfg.ripple.type = ""
             hip = Hippocampus(cfg, mem, log=lambda m: say(f"hippocampus: {m}"))
 
             cycles: list[dict] = []
+            refs: dict[str, str] = {}
             for c in range(1, last_day + 1):
                 todays = by_day.get(c, [])
                 for i, e in enumerate(todays):
@@ -175,7 +186,9 @@ def bake_memory(memory_url: str, episodes: list[dict], *, model_url: str = "", m
                     for flag in ("pinned", "verbatim"):
                         if e.get(flag):
                             body[flag] = True
-                    ask("POST", "/short", json=body)
+                    wrote = ask("POST", "/short", json=body)
+                    if e.get("ref") and isinstance(wrote, dict) and wrote.get("id"):
+                        refs[str(e["ref"])] = wrote["id"]
                 cfg.sleep.at = ""
                 cfg.sleep.interval_seconds = int(max(0.0, window_for(c, last_day, store_lifetime, house)))
                 rep = hip.sleep()
@@ -223,6 +236,13 @@ def bake_memory(memory_url: str, episodes: list[dict], *, model_url: str = "", m
                 kinds[k] = kinds.get(k, 0) + 1
             short_left = len(ask("GET", "/short", params={"limit": 100000}).get("entries") or [])
         finally:
+            # a model this bake started (lifecycle.manage) is stopped and its lease handed back
+            let_go = getattr(getattr(hip, "model", None), "shutdown", None)
+            if callable(let_go):
+                try:
+                    let_go()
+                except Exception as exc:        # noqa: BLE001 - the bake's result does not hang on it
+                    say(f"the model was not let go cleanly: {exc}")
             mem.close()
             shutil.rmtree(state_dir, ignore_errors=True)
 
@@ -235,5 +255,5 @@ def bake_memory(memory_url: str, episodes: list[dict], *, model_url: str = "", m
             "house_lifetime_days": house_lifetime_days, "store_lifetime_seconds": store_lifetime,
             "cycles": cycles, "operations": totals,
             "landed": sum(c["landed"] for c in cycles), "refused": sum(c["refused"] for c in cycles),
-            "store": {"long": kinds, "short": short_left},
+            "store": {"long": kinds, "short": short_left}, "refs": refs,
             "seconds": round(time.time() - started, 2)}

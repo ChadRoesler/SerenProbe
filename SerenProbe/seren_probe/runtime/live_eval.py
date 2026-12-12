@@ -337,7 +337,8 @@ def memories_fanned(topology, name: str, kind: str) -> list[str]:
 
 
 def answer_key_for_seeded_pod(topology, url_of, questions, *, seed_by_store=None, key_of=None, transport_post=None,
-                              max_parallel_stores: int = 8, max_parallel_items: int = 8) -> tuple[dict, list[str]]:
+                              max_parallel_stores: int = 8, max_parallel_items: int = 8,
+                              bakes=None) -> tuple[dict, list[str]]:
     """ref -> the id it has in the pod, for a pod that is ALREADY seeded, with
     notes for whoever reads the run. The two rebuilds an evaluation makes when
     it does not seed, for a caller that never seeds (the knob sweep): seeded
@@ -361,9 +362,9 @@ def answer_key_for_seeded_pod(topology, url_of, questions, *, seed_by_store=None
             notes.append(f"WARNING: {len(unresolved)} seeded ref(s) could not be bound to a row in the pod "
                          f"({', '.join(unresolved[:6])}{'...' if len(unresolved) > 6 else ''}): questions expecting "
                          f"them are unscored, not misses.")
-    if any(getattr(n, "live_url", None) for n in topology.loci + topology.memory):
+    if bakes or any(getattr(n, "live_url", None) for n in topology.loci + topology.memory):
         from .live_import import live_ref_map
-        live_refs, unbound = live_ref_map(topology, url_of, key_of=key_of)
+        live_refs, unbound = live_ref_map(topology, url_of, key_of=key_of, bakes=bakes)
         ref_to_id = {**ref_to_id, **live_refs}
         if unbound:
             notes.append(f"WARNING: {len(unbound)} memories in the live store have no copy in the pod with the same "
@@ -519,7 +520,7 @@ def run_topology_evaluation(topology, url_of, questions, *, seed_by_store=None,
                             k: int = 10, post=post, delete=_delete, get_params=_get_params,
                             seed: bool = True, max_parallel_stores: int = 8,
                             max_parallel_questions: int = 8,
-                            report_progress: bool = False, key_of=None) -> dict:
+                            report_progress: bool = False, key_of=None, bakes=None) -> dict:
     """Eval every store in a compiled topology as a dynamic column against the
     uploaded questions. Seeds via seed_from_plan first (unless a seed_result is
     passed or seed=False). Transport is injectable for testing; defaults hit the
@@ -638,17 +639,20 @@ def run_topology_evaluation(topology, url_of, questions, *, seed_by_store=None,
     # Read-only on the live source (GETs); a live node was left out of
     # seed_by_store by the resolver, so this is the only thing that fills it. On a
     # pod that already holds its copy, the map is rebuilt by matching words.
+    # A BAKED NODE (a Memory with a Bake, `bakes` holding what Probe keeps for it) is
+    # filled and bound here too, by the same copy, from the kept rows.
     live_import_report: dict = {}
-    if any(getattr(n, "live_url", None) for n in topology.loci + topology.memory):
+    if bakes or any(getattr(n, "live_url", None) for n in topology.loci + topology.memory):
         from .live_import import import_live_stores, live_ref_map
         live_refs: dict = {}
         if seed:
             # written through THIS eval's transport: the write guard, and the budget a
             # draft of long-term operations needs (the copy's own is a flat 30 s, which
             # a batch of forty-odd operations outruns on a box with no GPU)
-            live_import_report = import_live_stores(topology, url_of, post=post, key_of=key_of, refs_out=live_refs)
+            live_import_report = import_live_stores(topology, url_of, post=post, key_of=key_of, refs_out=live_refs,
+                                                    bakes=bakes)
         elif needed_refs:
-            live_refs, unbound = live_ref_map(topology, url_of, key_of=key_of)
+            live_refs, unbound = live_ref_map(topology, url_of, key_of=key_of, bakes=bakes)
             if live_refs:
                 gt_notes.append(f"the stores already held their copy of a live store, so its memories were matched "
                                 f"to their copies again by their words ({len(live_refs) // 2} bound).")

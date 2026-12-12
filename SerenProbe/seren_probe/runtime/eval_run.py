@@ -136,6 +136,20 @@ async def run_topology_eval(state, body: dict | None = None) -> dict:
         logger.error("could not settle the corpora's habits: %s", exc)
         raise EvalFailed(f"the corpora's habits could not be settled: {exc}") from exc
 
+    # THE BAKES THE CONFIG ASKS FOR (runtime.bakes). A Memory node with a Bake is
+    # filled from the bake Probe keeps, and bound to its questions through it. One
+    # that has not been grown stops the run HERE, before the seed: growing it wants
+    # the pod's place (POST /bake/run with the pod down), so a run cannot do it.
+    kept_bakes: dict = {}
+    if any(getattr(n, "bake", None) for n in topo.memory):
+        from . import bakes as _bakes
+        try:
+            kept_bakes, not_grown = _bakes.kept_for(topo)
+        except _bakes.BakeRefused as exc:
+            raise EvalInputError(str(exc))
+        if not_grown:
+            raise EvalInputError(_bakes.not_grown_message(not_grown))
+
     # SEED GUARD. seed_from_plan is ADDITIVE - it does NOT clear the stores
     # first - so seeding an already-seeded pod silently gives you a SECOND copy
     # of the whole corpus, and every metric quietly lies. A fresh spin-up is
@@ -205,7 +219,8 @@ async def run_topology_eval(state, body: dict | None = None) -> dict:
             max_parallel_questions=body.get("max_parallel_questions", 1),
             report_progress=True,
             # a node that copies a live store may name a key Probe holds (LiveStoreKey)
-            key_of=lambda name: _keys.resolve(name, getattr(state, "config", None)))
+            key_of=lambda name: _keys.resolve(name, getattr(state, "config", None)),
+            bakes=kept_bakes or None)
     except Exception as exc:
         logger.error("Topology eval failed: %s", exc)
         raise EvalFailed(str(exc)) from exc
@@ -227,6 +242,10 @@ async def run_topology_eval(state, body: dict | None = None) -> dict:
             "reseeding would stack a second copy of the corpus. Pass reseed:true to force it.")}
     if ei.warnings:
         results = {**results, "resolve_warnings": ei.warnings}
+    if kept_bakes:
+        # what each baked node stands on: the bake's name, when it was grown and by what
+        from . import bakes as _bakes
+        results = {**results, "bakes": {name: _bakes.summary(doc) for name, doc in kept_bakes.items()}}
     if habit_report:
         # what each corpus's Callosum stood on when this run began: copied or learned,
         # learning or held still, and how many questions each member's habit is built on

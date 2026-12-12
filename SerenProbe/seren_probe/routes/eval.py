@@ -299,6 +299,17 @@ async def seed_eval(request: Request):
         raise HTTPException(status_code=400, detail={
             "stage": "validate", "errors": e.errors, "warnings": e.warnings})
 
+    # a Memory node with a Bake is filled from the bake Probe keeps; one not grown yet stops the seed
+    kept_bakes: dict = {}
+    if any(getattr(n, "bake", None) for n in topo.memory):
+        from ..runtime import bakes as _bakes
+        try:
+            kept_bakes, not_grown = _bakes.kept_for(topo)
+        except _bakes.BakeRefused as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        if not_grown:
+            raise HTTPException(status_code=400, detail=_bakes.not_grown_message(not_grown))
+
     ts_seeded = bool(ts.get("seeded"))
     force_reseed = bool(body.get("reseed"))
     if not ei.seed_by_store:
@@ -340,13 +351,13 @@ async def seed_eval(request: Request):
             max_parallel_stores=body.get("max_parallel_stores", 8), report_progress=True)
 
         live_import_report: dict = {}
-        if any(getattr(n, "live_url", None) for n in topo.loci + topo.memory):
+        if kept_bakes or any(getattr(n, "live_url", None) for n in topo.loci + topo.memory):
             from ..runtime.live_import import import_live_stores
             from ..runtime import keys as _keys
             cfg = getattr(request.app.state, "config", None)
             live_import_report = await run_in_threadpool(
                 lambda: import_live_stores(topo, ts["url_of"], post=_post,      # guarded, and a draft's own budget
-                                           key_of=lambda name: _keys.resolve(name, cfg)))
+                                           key_of=lambda name: _keys.resolve(name, cfg), bakes=kept_bakes or None))
     except Exception as exc:
         logger.error("Seed-only run failed: %s", exc)
         raise HTTPException(status_code=500, detail=str(exc))
@@ -735,9 +746,17 @@ async def run_regrade(request: Request):
         if run_live:
             from ..runtime.live_eval import answer_key_for_seeded_pod
             _inherited = [q for c in topo.corpus for q in (ei.questions_by_store or {}).get(c.name, [])]
+            _kept: dict = {}
+            if any(getattr(n, "bake", None) for n in topo.memory):
+                from ..runtime import bakes as _bakes
+                try:
+                    _kept, _ = _bakes.kept_for(topo)
+                except _bakes.BakeRefused as exc:
+                    raise HTTPException(status_code=400, detail=str(exc))
             sweep_refs, sweep_key_notes = await run_in_threadpool(
                 lambda: answer_key_for_seeded_pod(topo, ts["url_of"], _inherited, seed_by_store=ei.seed_by_store,
-                                                  key_of=lambda name: _keys.resolve(name, _app_cfg)))
+                                                  key_of=lambda name: _keys.resolve(name, _app_cfg),
+                                                  bakes=_kept or None))
 
         # SAVED CAPTURES, staleness-gated HERE. A capture older than the pod's
         # seeded_at describes data that no longer exists; a question-hash mismatch

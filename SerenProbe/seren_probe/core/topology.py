@@ -190,6 +190,10 @@ class ResolvedNode:
     # every fan is not warned about. NegativeTest stands alone the same way.
     standalone: bool = False
     live_key: str | None = None      # the NAME of a key Probe holds, sent as the bearer on every read of live_url
+    # `Bake:` on a Memory node, as _parse_bake left it: long-term grown once from dated
+    # episodes by a real hippocampus and kept (runtime/bakes.py). The node is left out of
+    # the seed and filled from what was kept.
+    bake: dict | None = None
 
 
 @dataclass
@@ -315,6 +319,94 @@ class _Pending:
     version: str = ""                 # the node's own Version: pin, normalised
     keys: dict | None = None          # ENV_VAR -> key name: section DefaultKeys with the node's Keys over it
     standalone: bool = False          # Loci/Memory: scored on its own on purpose, never fanned
+    bake: dict | None = None          # Memory: the parsed Bake block
+
+
+# The reviewers a bake may name (runtime/bake.py holds the same list, and a test holds them together).
+BAKE_REVIEWERS = ("approve",)
+_BAKE_KEYS = ("Episodes", "Model", "ModelKeys", "Reviewer", "HouseLifetimeDays", "Sleep")
+# Settings of a model's lifecycle that ARE a secret. A config travels in a bundle, so
+# one of these is never written into it: ModelKeys names a key Probe holds instead.
+_BAKE_SECRETS = ("lodestar_token", "observatory_token")
+
+
+def _parse_bake(raw, section: str, name, short: str, errors: list[str], beside: str = "") -> dict | None:
+    """A node's `Bake:` block -> what runtime/bakes.py reads. Everything wrong
+    with it is said at once, naming the node.
+
+        Bake:
+          Episodes: story.yaml          # dated episodes: [{day, content, topic, ref}]
+          Reviewer: approve             # the policy that reviews each draft
+          HouseLifetimeDays: 8          # how long a house keeps a short-term
+          Model: {url: ..., name: ...}  # the hippocampus's own `model:` block; absent = mechanical
+          ModelKeys: {lodestar_token: a-key-name}
+          Sleep: {...}                  # fields of the hippocampus's own `sleep:` block
+    """
+    if raw is None:
+        return None
+    where = f"{section}: node {name!r} Bake"
+    if short != "memory":
+        errors.append(f"{where} does nothing here - a bake grows a MEMORY's long-term with a hippocampus. "
+                      f"Put it on a Memory node.")
+        return None
+    if not isinstance(raw, dict):
+        errors.append(f"{where} must be a mapping (Episodes, and optionally Model, ModelKeys, Reviewer, "
+                      f"HouseLifetimeDays, Sleep), got {type(raw).__name__}.")
+        return None
+    if beside:
+        errors.append(f"{section}: node {name!r} sets BOTH Bake and {beside} - pick one. A baked store is grown "
+                      f"from its Episodes and holds nothing else.")
+    for k in raw:
+        if k not in _BAKE_KEYS:
+            errors.append(f"{where} has {k!r}, which is not a key a Bake has ({', '.join(_BAKE_KEYS)}).")
+    if raw.get("Episodes") is None:
+        errors.append(f"{where} needs Episodes: a file (or inline YAML) of dated episodes, each "
+                      f"{{day, content, topic}}.")
+    episodes = _as_ref(raw.get("Episodes"), f"{where}.Episodes", errors)
+    reviewer = raw.get("Reviewer", "approve")
+    if reviewer not in BAKE_REVIEWERS:
+        errors.append(f"{where}.Reviewer {reviewer!r} is not a reviewer Probe has ({', '.join(BAKE_REVIEWERS)}).")
+    days = raw.get("HouseLifetimeDays", 8)
+    if isinstance(days, bool) or not isinstance(days, (int, float)) or days <= 0:
+        errors.append(f"{where}.HouseLifetimeDays must be a number of days above 0 (got {days!r}).")
+        days = 8
+    model = raw.get("Model")
+    if model is None:
+        model = {}
+    elif not isinstance(model, dict) or not isinstance(model.get("url"), str) or not model.get("url").strip():
+        errors.append(f"{where}.Model must be the hippocampus's own `model:` block with at least a url "
+                      f"(leave Model out for a mechanical bake).")
+        model = {}
+    life = model.get("lifecycle") if isinstance(model.get("lifecycle"), dict) else {}
+    for secret in _BAKE_SECRETS:
+        if life.get(secret):
+            errors.append(f"{where}.Model.lifecycle.{secret} is a key written into a config, and a config travels "
+                          f"in a bundle: put the key on the Keys tab and name it under ModelKeys ({secret}: its-name).")
+    model_keys = raw.get("ModelKeys")
+    if model_keys is None:
+        model_keys = {}
+    elif not isinstance(model_keys, dict):
+        errors.append(f"{where}.ModelKeys must be a mapping of a lifecycle setting to the NAME of a key Probe holds.")
+        model_keys = {}
+    for setting, key_name in list(model_keys.items()):
+        if setting not in _BAKE_SECRETS:
+            errors.append(f"{where}.ModelKeys has {setting!r}; the settings a key can fill are "
+                          f"{', '.join(_BAKE_SECRETS)}.")
+        elif not isinstance(key_name, str) or not KEY_NAME_RE.match(key_name.strip()):
+            errors.append(f"{where}.ModelKeys.{setting} must be the NAME of a key Probe holds (1-64 characters "
+                          f"of a-z, 0-9, '.', '_' or '-'), never the key itself.")
+    if model_keys and not model:
+        errors.append(f"{where} has ModelKeys and no Model - there is no model for the keys to open.")
+    sleep = raw.get("Sleep")
+    if sleep is None:
+        sleep = {}
+    elif not isinstance(sleep, dict):
+        errors.append(f"{where}.Sleep must be a mapping of the hippocampus's own sleep settings "
+                      f"(got {type(sleep).__name__}).")
+        sleep = {}
+    return {"episodes": episodes, "reviewer": reviewer, "house_lifetime_days": float(days),
+            "model": dict(model), "model_keys": {k: str(v).strip() for k, v in model_keys.items()},
+            "sleep": dict(sleep)}
 
 
 def _deep_merge(base: dict, over: dict) -> dict:
@@ -412,6 +504,7 @@ def _parse_section(pc: dict, section: str, count_key: str, cfg_key: str,
         live_habit_url: str | None = None
         live_habit_key: str | None = None
         node_config: dict | None = None   # Loci/Memory per-node Config (partial service yaml)
+        bake: dict | None = None          # Memory: its Bake block, parsed
         # Questions are PER-NODE now: a node declares the set it is expected to ANSWER.
         # Allowed on a corpus too, and that is the interesting one -- a corpus's own
         # Questions are the CROSS-STORE ones, the questions no single fanned store can
@@ -419,7 +512,7 @@ def _parse_section(pc: dict, section: str, count_key: str, cfg_key: str,
         questions_ref = _as_ref(entry.get("Questions"), f"{section}: node {name!r} Questions", errors)
         standalone = False
         if is_corpus:
-            for stray in ("Seed", "NegativeTest", "LiveStoreUrl", "LiveStoreKey", "Standalone"):
+            for stray in ("Seed", "NegativeTest", "LiveStoreUrl", "LiveStoreKey", "Standalone", "Bake"):
                 if stray in entry:
                     warnings.append(f"{section}: node {name!r} has {stray!r}, which does nothing on a "
                                     f"corpus - corpora fan already-seeded stores. Remove it.")
@@ -486,6 +579,10 @@ def _parse_section(pc: dict, section: str, count_key: str, cfg_key: str,
                                   f"there is no live store for the key to open.")
                 else:
                     live_key = key_raw.strip()
+            # Bake: this Memory's long-term is GROWN, once, by a real hippocampus over dated
+            # episodes, and kept (runtime/bakes.py). Instead of a Seed or a copy of a live store.
+            bake = _parse_bake(entry.get("Bake"), section, name, short, errors,
+                               beside="Seed" if seed_ref else ("LiveStoreUrl" if live_raw else ""))
             # Per-node Config: a PARTIAL of the service yaml, laid over DefaultConfig.
             nc = entry.get("Config")
             if nc is not None and not isinstance(nc, dict):
@@ -501,7 +598,7 @@ def _parse_section(pc: dict, section: str, count_key: str, cfg_key: str,
                              seed_ref=seed_ref, negative_test=negative_test, live_url=live_url,
                              live_key=live_key, questions_ref=questions_ref, node_config=node_config, version=version,
                              keys=node_keys, standalone=standalone,
-                             live_habit_url=live_habit_url, live_habit_key=live_habit_key))
+                             live_habit_url=live_habit_url, live_habit_key=live_habit_key, bake=bake))
 
     # Pass 1: bounds  Count-1 <= len <= Count
     if count is not None:
@@ -863,7 +960,7 @@ def compile_topology(probe_config: dict) -> CompiledTopology:
     memory = [ResolvedNode(p.name, KIND["memory"], p.port, p.flags, p.generated, p.seed_ref,
                            p.negative_test, p.live_url, p.questions_ref, live_key=p.live_key,
                            config=_deep_merge(mem_default_cfg, p.node_config or {}), version=p.version,
-                           keys=dict(p.keys or {}), standalone=p.standalone)
+                           keys=dict(p.keys or {}), standalone=p.standalone, bake=p.bake)
               for p in mem_p]
     name_kind = {n.name: n.kind for n in loci + memory}
     corpus_names = {p.name for p in corp_p}

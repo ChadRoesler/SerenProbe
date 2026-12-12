@@ -26,6 +26,12 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+bake = [
+    # Growing a Memory's long-term (a node's `Bake:`) runs a real hippocampus, in
+    # Probe's own process, against the baking store. Filling a node from a bake
+    # Probe already keeps needs none of this.
+    "seren-hippocampus>=5.8.0",
+]
 corp = [
     # Corporate / intercepting-proxy support.
     "truststore>=0.9",

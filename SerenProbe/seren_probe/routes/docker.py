@@ -67,6 +67,11 @@ async def docker_start(request: Request):
         raise HTTPException(status_code=400, detail={
             "stage": "compile", "errors": e.errors, "warnings": e.warnings})
 
+    if getattr(request.app.state, "bake_running", None):
+        # a bake is grown in a pod of one under the pod's own name: starting a pod now would replace it
+        raise HTTPException(status_code=409, detail={"stage": "bake", "error": (
+            "a bake is being grown in the pod's place: wait for it (GET /bake shows how far along it is).")})
+
     build = bool(body.get("build", True))
     project = (body.get("project_name") or "seren-probe-target")
     overrides = body.get("image_overrides")
