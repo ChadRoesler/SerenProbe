@@ -302,7 +302,7 @@ A changed pin is a changed structure (a new pod, not a hot swap), and the run re
 Every store gets the standard retrieval battery, computed at top-*k*:
 
 | Metric | Reads as |
-|---|---|
+| --- | --- |
 | **HitRate@k** | Did *any* relevant doc land in the top-k? (0 or 1) |
 | **MRR@k** | How high was the *first* relevant hit? (rank 1 → 1.0, rank 3 → 0.333) |
 | **Precision@k** | Fraction of the top-k that were relevant |
@@ -361,7 +361,7 @@ the top of the folder is carried, named by its suffix (`ProbeConfig_hard.yml` is
 `hard`; `ProbeConfig.yml` is `default`).
 
 | route | what |
-|---|---|
+| --- | --- |
 | `POST /bundles` (the archive as the body) | validate, then install. The manifest is read out of the archive first, each config compiled, every ref checked against the archive's own file list; only then are bytes written, and every sha256 is verified before the folder is kept. A bad bundle costs one read and leaves nothing behind; 400 carries every problem. |
 | `POST /bundles/inspect` | the same checks, nothing written |
 | `GET /bundles` | what is installed, with how many runs in the ledger name each |
@@ -407,7 +407,7 @@ question set, the version pins, the Probe version, how long it took, and the
 results. `/eval/results` stays "latest" and now carries its `run_id`.
 
 | route | what |
-|---|---|
+| --- | --- |
 | `GET /eval/runs` | newest first; filter by `kind` (eval / regrade), `question_hash`, `config`, `bundle` |
 | `GET /eval/runs/{id}` | one run, results leaned for the wire, with its per-tag table |
 | `DELETE /eval/runs/{id}` | throw one away |
@@ -446,7 +446,7 @@ A key comes from one of two places:
   **Keys** tab or `PUT /keys/{name}` with `{"value": "...", "note": "..."}`.
 
 | route | what |
-|---|---|
+| --- | --- |
 | `GET /keys` | every key: name, where it lives, set or not, an 8-hex fingerprint (sha256 prefix) to tell two apart. No values. |
 | `PUT /keys/{name}` | hold a key; replaces one held under that name. A name the yaml holds is refused (409). |
 | `DELETE /keys/{name}` | let a held key go. |
@@ -503,7 +503,7 @@ Resolution order, later wins: **built-in defaults → `seren-probe.yaml` → `SE
 Copy `seren-probe.yaml.sample` to `seren-probe.yaml` and edit, or set env vars (`SEREN_PROBE_PORT`, `SEREN_PROBE_BEARER_TOKEN`, …). The `stores:` block is empty on purpose: SerenProbe scores the containers it starts, never your live stack, and the harness publishes them in its own band so the two can never be confused:
 
 | | Port |
-|---|---|
+| --- | --- |
 | **SerenProbe dashboard** | **7430** |
 | Harness containers (from your ProbeConfig; the template starts at) | 7520+ |
 | Your live stack, for reference: Lodestar 6361, Memory 7420, Margin 7421, Loci 7422, Callosum 7423, Workbench 7425, Observatory 7777 | never targeted |

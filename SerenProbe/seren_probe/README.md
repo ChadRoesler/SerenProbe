@@ -13,7 +13,7 @@ live Seren port (7420–7424) in executable code. Both fail the build.
 ## 🧠 PURE - config, parsing, maths. Touches no network, no Docker, no store.
 
 | module | what it is |
-|---|---|
+| --- | --- |
 | `topology.py` | **the compiler.** ProbeConfig → validated `CompiledTopology`. Owns `REGRADE_KNOBS` + `KNOBS_NEEDING_CAPABILITY`. It's the landmine guard: two corpora that secretly fan the same stores, a decoy wired into a measured SCC - all caught here, before Docker breathes. |
 | `topology_emit.py` | `CompiledTopology` → docker-compose + one `seren-corpus-callosum.yaml` per corpus, with correct-by-construction store wiring. |
 | `seed_dataset.py` | seed/question **loading + validation**, the seeder (`seed_from_plan`), and `rehydrate_ref_map` (rebuilds the answer key from a live store when a pod was adopted). |
@@ -27,7 +27,7 @@ live Seren port (7420–7424) in executable code. Both fail the build.
 ## 🌐 RUNTIME - everything that speaks to a running thing. `httpx` lives only here.
 
 | module | what it is |
-|---|---|
+| --- | --- |
 | **`write_guard.py`** | **THE INTERLOCK. Read this first.** SerenProbe cannot write to a store it did not spin up. Fail-closed: no topology → nothing writable, anywhere. |
 | `live_eval.py` | `run_topology_evaluation` - evals every store in a topology as its own column. The main event. |
 | `live_import.py` | read-only copy of a real store's data into a container. |
@@ -38,7 +38,7 @@ live Seren port (7420–7424) in executable code. Both fail the build.
 ## ⚙️ SERVICE
 
 | module | what it is |
-|---|---|
+| --- | --- |
 | `app.py` | the FastAPI app. Auth, request logging, viewer, route mounts, optional MCP. |
 | `config.py` | `seren-probe.yaml` → typed config. Defaults → yaml → env. |
 | `__main__.py` | `python -m seren_probe`. |

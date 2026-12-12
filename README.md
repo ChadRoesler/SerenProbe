@@ -85,7 +85,7 @@ A full working `ProbeConfig.yml` ships in the package.
 Every store gets the standard retrieval battery, computed at top-*k*:
 
 | Metric | Reads as |
-|---|---|
+| --- | --- |
 | **HitRate@k** | Did *any* relevant doc land in the top-k? (0 or 1) |
 | **MRR@k** | How high was the *first* relevant hit? (rank 1 → 1.0, rank 3 → 0.333) |
 | **Precision@k** | Fraction of the top-k that were relevant |
@@ -131,7 +131,7 @@ Resolution order, later wins: **built-in defaults → `seren-probe.yaml` → `SE
 Copy `seren-probe.yaml.sample` to `seren-probe.yaml` and edit, or set env vars (`SEREN_PROBE_PORT`, `SEREN_PROBE_BEARER_TOKEN`, …). The `stores:` block is empty on purpose: SerenProbe scores the containers it starts, never your live stack, and the harness publishes them in its own band so the two can never be confused:
 
 | | Port |
-|---|---|
+| --- | --- |
 | **SerenProbe dashboard** | **7430** |
 | Harness containers (from your ProbeConfig; the template starts at) | 7520+ |
 | Your live stack, for reference: Lodestar 6361, Memory 7420, Margin 7421, Loci 7422, Callosum 7423, Workbench 7425, Observatory 7777 | never targeted |
