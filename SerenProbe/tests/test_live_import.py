@@ -167,6 +167,68 @@ def test_import_loci_replays_moves_and_forgets_by_the_clock():
                     "why_changed": "one name for one box"}
 
 
+# ── a claim's own dates go across (28 Dec 2026) ──────────────────────────────
+
+_FACTS_DATED = {"facts": [
+    {"id": "f2", "project": "p", "key": "db", "value": "db-02", "why": "now", "created_at": 900.0,
+     "superseded_at": None, "superseded_by": None, "claimed_at": 100.0, "confirmed_at": 500.0},
+    {"id": "f1", "project": "p", "key": "db", "value": "db-01", "why": "first", "created_at": 100.0,
+     "superseded_at": 900.0, "superseded_by": "f2", "claimed_at": 100.0, "confirmed_at": None},
+    {"id": "g1", "project": "p", "key": "port", "value": "8443", "why": None, "created_at": 300.0,
+     "superseded_at": None, "superseded_by": None, "claimed_at": 300.0, "confirmed_at": None},
+    {"id": "h1", "project": "p", "key": "undated", "value": "x", "why": None, "created_at": 400.0,
+     "superseded_at": None, "superseded_by": None},
+]}
+
+
+def test_each_live_claims_own_dates_are_carried_across():
+    """A copy writes every fact today. Without its dates every claim in the copy
+    is a day old and newer than every memory, and a check by date tests nothing."""
+    r = Recorder(facts=_FACTS_DATED)
+    rep = li.import_loci_report(LIVE_LOCI, TGT_LOCI, post=r.post, get=r.get, delete=r.delete)
+    assert (rep["dated"], rep["dates_refused"]) == (2, 0) and "dates_not_carried" not in rep
+    dates = [b for v, u, p, b in r.calls if v == "POST" and p == "/fact/dates"]
+    assert dates == [{"project": "p", "key": "db", "claimed_at": 100.0, "confirmed_at": 500.0},
+                     {"project": "p", "key": "port", "claimed_at": 300.0}], "live rows only, and only the dates there are"
+    paths = [p for v, u, p, b in r.calls if u == TGT_LOCI and v == "POST"]
+    assert paths.index("/fact/dates") > max(i for i, p in enumerate(paths) if p == "/fact"), "after the value it stamps is live"
+    assert all(u == TGT_LOCI for v, u, p, b in r.calls if v == "POST")
+
+
+def test_a_live_store_from_before_the_dates_has_none_to_carry():
+    r = Recorder(facts=_FACTS_STORY)
+    rep = li.import_loci_report(LIVE_LOCI, TGT_LOCI, post=r.post, get=r.get, delete=r.delete)
+    assert "dated" not in rep and not [1 for v, u, p, b in r.calls if p == "/fact/dates"]
+
+
+class NoDatesRoute(Recorder):
+    """A target Loci from before /fact/dates, or one that refuses a date."""
+    def __init__(self, status=404, detail="Not Found", **kw):
+        super().__init__(**kw)
+        self.status, self.detail = status, detail
+
+    def post(self, url, path, body):
+        if path == "/fact/dates":
+            self.calls.append(("POST", url, path, body))
+            import httpx
+            raise httpx.HTTPStatusError("refused", request=httpx.Request("POST", url + path),
+                                        response=httpx.Response(self.status, json={"detail": self.detail}))
+        return super().post(url, path, body)
+
+
+def test_an_older_target_is_said_once_and_the_copy_goes_on():
+    r = NoDatesRoute(facts=_FACTS_DATED)
+    rep = li.import_loci_report(LIVE_LOCI, TGT_LOCI, post=r.post, get=r.get, delete=r.delete)
+    assert rep["facts"] == 3 and "every claim reads as made today" in rep["dates_not_carried"] and "dated" not in rep
+    assert len([1 for v, u, p, b in r.calls if p == "/fact/dates"]) == 1, "asked once, not once a fact"
+
+
+def test_a_date_the_target_refuses_is_a_count_not_a_failed_copy():
+    r = NoDatesRoute(status=400, detail="a date in the future", facts=_FACTS_DATED)
+    rep = li.import_loci_report(LIVE_LOCI, TGT_LOCI, post=r.post, get=r.get, delete=r.delete)
+    assert (rep["dated"], rep["dates_refused"], rep["facts"]) == (0, 2, 3) and "dates_not_carried" not in rep
+
+
 class OldLoci(Recorder):
     """A target from before /fact/move: the path is not there at all, or the route
     is there and refuses this one move."""
@@ -306,8 +368,14 @@ def test_round_trip_through_real_loci_keeps_the_past(tmp_path):
             live.post("/fact/move", json={"project": "q", "key": "addr", "to_key": "host",
                                           "why_changed": "one name for one box"})
         post, get, delete = _bridge({LIVE_LOCI: live, TGT_LOCI: tgt})
+        dates = live.post("/fact/dates", json={"project": "p", "key": "db", "claimed_at": 1000.0}).status_code == 200
         rep = li.import_loci_report(LIVE_LOCI, TGT_LOCI, post=post, get=get, delete=delete)
+        carried = {k: rep.pop(k) for k in ("dated", "dates_refused", "dates_not_carried") if k in rep}
         assert rep == {"facts": 2, "history": 2, "moved": int(moves), "flattened": 0, "forgotten": 1, "cited": 0, "cites_refused": 0}
+        if dates:
+            # the installed Loci keeps a claim's own dates: the copy's fact is as old as the live one says
+            assert carried == {"dated": 2, "dates_refused": 0}
+            assert tgt.get("/fact", params={"project": "p", "key": "db"}).json()["claimed_at"] == 1000.0
         hist = tgt.get("/fact/history", params={"project": "p", "key": "db"}).json()["history"]
         assert [h["value"] for h in hist] == ["db-03", "db-02", "db-01"]
         assert tgt.get("/fact", params={"project": "p", "key": "old"}).status_code == 404

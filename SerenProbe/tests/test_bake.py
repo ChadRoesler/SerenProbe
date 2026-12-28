@@ -214,3 +214,17 @@ def test_an_episode_needs_a_day_and_words():
     with pytest.raises(BakeRefused):
         plan_days([])
     assert sorted(plan_days(STORY)) == [1, 2, 3, 8, 9, 10]
+
+
+# ── the bake's reviewer and a check (28 Dec 2026) ────────────────────────────
+
+def test_the_reviewer_answers_a_check_and_says_it_read_nothing():
+    """Memory refuses a check answer with no basis (5.23). The bake's reviewer
+    approves everything unread, so on a check it says exactly that."""
+    from seren_probe.runtime.bake import _decision
+    assert _decision(0, {"kind": "attach"}, "approve-all") == {"op": 0, "verdict": "approve"}
+    guessed = _decision(3, {"kind": "check", "check": {"guess": "different"}}, "approve-all")
+    assert guessed == {"op": 3, "label": "different",
+                       "basis": "bake reviewer (approve-all): the small model's guess, taken unread"}
+    blind = _decision(4, {"kind": "check", "check": {"guess": None}}, "approve-all")
+    assert blind["label"] == "neither" and "nothing read" in blind["basis"] and "verdict" not in blind

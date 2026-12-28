@@ -62,6 +62,21 @@ DAY = 86400.0
 REVIEWERS = ("approve",)
 
 
+def _decision(i: int, op: dict, reviewer: str) -> dict:
+    """What the bake's reviewer says to one operation. It approves everything;
+    a check is not approved but answered, and since Memory 5.23 an answer has
+    to say what it rests on. This reviewer reads nothing, so it says exactly
+    that: the small model's guess where there is one, "neither" where there is
+    none, and a basis that names it as unread - so nobody takes a baked
+    store's answers for a person's, and no lesson is made of them unawares."""
+    if str(op.get("kind")) != "check":
+        return {"op": i, "verdict": "approve"}
+    guess = (op.get("check") or {}).get("guess")
+    return {"op": i, "label": guess or "neither",
+            "basis": (f"bake reviewer ({reviewer}): the small model's guess, taken unread" if guess else
+                      f"bake reviewer ({reviewer}): no guess and nothing read; neither by default")}
+
+
 class BakeRefused(Exception):
     """The bake could not start or carry on, said so whoever wrote the config
     knows what to change."""
@@ -208,7 +223,7 @@ def bake_memory(memory_url: str, episodes: list[dict], *, model_url: str = "", m
                             kind = str(ops[i].get("kind"))
                             cyc["operations"][kind] = cyc["operations"].get(kind, 0) + 1
                         got = ask("POST", f"/drafts/{d['id']}/review",
-                                  json={"decisions": [{"op": i, "verdict": "approve"} for i in todo],
+                                  json={"decisions": [_decision(i, ops[i], reviewer) for i in todo],
                                         "note": f"bake reviewer: {reviewer}"})
                         results = got.get("results") or []
                         stuck = [r.get("op", i) for i, r in zip(todo, results) if r.get("error") or r.get("refused")]

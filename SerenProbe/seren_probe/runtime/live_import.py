@@ -195,7 +195,10 @@ def import_loci_report(live_url, target_url, *, post=_post, get=_get, delete=_de
     moved: values moved to a new address, flattened: moves a target without
     /fact/move took as a new fact and a forget, forgotten: keys retired with no
     successor, cited: the citations between live facts (what each rests on)
-    copied across, cites_refused: the ones the target would not take}."""
+    copied across, cites_refused: the ones the target would not take; and,
+    where the live store keeps a claim's own dates, dated: the live facts whose
+    dates were carried across, dates_refused: the ones the target would not
+    take, dates_not_carried: why none were}."""
     data = get(live_url, "/facts", {"include_superseded": True})
     facts = (data or {}).get("facts", []) if isinstance(data, dict) else []
     rep = {"facts": 0, "history": 0, "moved": 0, "flattened": 0, "forgotten": 0, "cited": 0, "cites_refused": 0}
@@ -239,6 +242,33 @@ def import_loci_report(live_url, target_url, *, post=_post, get=_get, delete=_de
             post(target_url, "/fact", body)
             rep["history"] += prev is not None
         rep["facts"] += r.get("superseded_at") is None
+    # WHEN EACH CLAIM WAS MADE (28 Dec 2026). A copy writes every fact today, so
+    # in the copy every claim is a day old and newer than every memory. Anything
+    # that weighs a fact against a memory by date then reads the fact as the
+    # later word every time: a Hippocampus set against this copy would find its
+    # facts never behind, hold nothing, and the run would measure nothing. Loci
+    # keeps a claim's own dates (claimed_at, confirmed_at, from 5.15) and takes
+    # them outright on POST /fact/dates, so each live fact's are carried across.
+    # A live Loci from before the dates has none to carry; a target from before
+    # the route is said once and the copy goes on as it always did.
+    dated = refused = 0
+    for r in facts:
+        if r.get("superseded_at") is not None or not str(r.get("key") or "").strip():
+            continue
+        when = {k: r[k] for k in ("claimed_at", "confirmed_at") if r.get(k) is not None}
+        if not when:
+            continue
+        project, key = _addr(r)
+        try:
+            post(target_url, "/fact/dates", {"project": project, "key": key, **when})
+            dated += 1
+        except Exception as e:      # noqa: BLE001
+            if _route_missing(e):
+                rep["dates_not_carried"] = "the target Loci has no /fact/dates (from before 5.15): every claim reads as made today"
+                break
+            refused += 1            # one date the target will not take is a count, not a failed copy
+    if dated or refused:
+        rep["dated"], rep["dates_refused"] = dated, refused
     # WHAT EACH FACT RESTS ON, last: a citation needs both its ends live. They are
     # what a fact brings along as its reasons, and a copy without them is a store
     # whose facts stand alone (left out until 2 Dec 2026). A Loci from before
